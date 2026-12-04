@@ -1,6 +1,7 @@
 import type { Transaction, InventoryItem, Product, ExtraItem, ActivityLog } from '../types';
 import { supabase } from '../lib/supabase';
 import { compressImage } from './cropImage';
+import { calculateInventoryDeductions } from './inventoryDeduction';
 
 const handleApiError = (context: string, error: any) => {
   console.error(`${context}`, error);
@@ -879,48 +880,28 @@ export const renameCategoryInItems = async (oldName: string, newName: string) =>
 // ================= RECIPES =================
 export const deductInventory = async (cartItems: { quantity: number; extras?: ExtraItem[]; product?: Product }[]) => {
   const user = await getUser();
-  if (!user) return;
+  if (!user) return [];
 
   const recipesMap = (user.user_metadata?.product_recipes || {}) as Record<string, { inventoryId: string; quantity: number }[]>;
-  const inventoryUsage: Record<string, number> = {};
+  const currentInventory = await getInventory(true);
+  if (!currentInventory || currentInventory.length === 0) return [];
 
-  for (const item of cartItems) {
-    const productRecipes = item.product?.recipes || (item.product?.id ? recipesMap[item.product.id] : undefined);
-    if (productRecipes && Array.isArray(productRecipes)) {
-      for (const recipe of productRecipes) {
-        if (!inventoryUsage[recipe.inventoryId]) inventoryUsage[recipe.inventoryId] = 0;
-        inventoryUsage[recipe.inventoryId] += Number(recipe.quantity) * item.quantity;
-      }
-    }
+  const deductions = calculateInventoryDeductions(cartItems, currentInventory, recipesMap);
+  if (deductions.length === 0) return [];
 
-    if (item.extras && Array.isArray(item.extras)) {
-      for (const extra of item.extras) {
-        if (!inventoryUsage[extra.inventoryId]) inventoryUsage[extra.inventoryId] = 0;
-        inventoryUsage[extra.inventoryId] += Number(extra.quantity) * item.quantity;
-      }
-    }
+  await Promise.all(
+    deductions.map((d) =>
+      supabase
+        .from('inventory')
+        .update({ quantity: d.newQuantity, total_price: d.newTotalPrice })
+        .eq('id', d.inventoryId)
+        .eq('user_id', user.id)
+    )
+  );
+
+  invalidateInventoryCache();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('inventory_updated', { detail: deductions }));
   }
-
-  const inventoryIds = Object.keys(inventoryUsage);
-  if (inventoryIds.length === 0) return;
-
-  const { data: currentInventory } = await supabase
-    .from('inventory')
-    .select('id, quantity')
-    .in('id', inventoryIds)
-    .eq('user_id', user.id);
-
-  if (currentInventory && currentInventory.length > 0) {
-    await Promise.all(
-      currentInventory.map((inv) => {
-        const used = inventoryUsage[inv.id];
-        if (used) {
-          const newQty = Math.max(0, Number(inv.quantity) - used);
-          return supabase.from('inventory').update({ quantity: newQty }).eq('id', inv.id);
-        }
-        return Promise.resolve();
-      })
-    );
-    invalidateInventoryCache();
-  }
+  return deductions;
 };

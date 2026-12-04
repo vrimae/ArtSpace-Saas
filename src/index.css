@@ -192,10 +192,12 @@ h1, h2, h3, h4, h5, h6 {
 .app-container {
   min-height: 100vh;
   min-height: 100dvh;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 .main-content {
-  padding: 5rem 2.5rem 2rem 2.5rem; /* Top padding 5rem to clear the 60px fixed top header */
+  padding: 5rem 2.5rem 5.5rem 2.5rem; /* Top padding 5rem, bottom padding >= 80px */
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
@@ -574,6 +576,16 @@ table {
   min-width: 580px;
 }
 
+table.dashboard-compact-table {
+  min-width: 0;
+  width: 100%;
+}
+
+.dashboard-compact-table th,
+.dashboard-compact-table td {
+  padding: 0.65rem 0.6rem;
+}
+
 th {
   background-color: var(--color-surface-alt);
   padding: 0.875rem 1rem;
@@ -601,7 +613,13 @@ tr {
   transition: var(--transition-fast);
 }
 
-tr:hover td {
+@media (hover: hover) and (pointer: fine) {
+  tr:hover td {
+    background-color: var(--color-primary-lighter);
+  }
+}
+
+tr.row-selected td {
   background-color: var(--color-primary-lighter);
 }
 
@@ -1757,7 +1775,7 @@ tr:hover td {
 /* --- Large Desktop Layout (≥ 1280px) --- */
 @media (min-width: 1280px) {
   .pos-page-container .pos-layout {
-    grid-template-columns: 1fr 360px;
+    grid-template-columns: 1fr 390px;
   }
 
   .product-grid {
@@ -1846,6 +1864,7 @@ tr:hover td {
     margin-left: 280px;
     width: calc(100% - 280px);
     padding-top: 2rem !important;
+    padding-bottom: 5.5rem !important;
   }
   .sidebar .sidebar-close-btn {
     display: none !important;

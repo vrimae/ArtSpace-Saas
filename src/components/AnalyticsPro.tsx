@@ -477,8 +477,8 @@ const AnalyticsPro = () => {
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={trendData} margin={{ top: 5, right: 20, bottom: 5, left: 15 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--color-border-light)" />
-                <XAxis dataKey="displayDate" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--color-text-secondary)' }} dy={10} />
-                <YAxis tickFormatter={formatShortCurrency} axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--color-text-secondary)' }} dx={-10} width={60} />
+                <XAxis dataKey="displayDate" axisLine={false} tickLine={false} tick={{ fontSize: 13, fontWeight: 600, fill: 'var(--color-text-secondary)' }} dy={10} />
+                <YAxis tickFormatter={formatShortCurrency} axisLine={false} tickLine={false} tick={{ fontSize: 13, fontWeight: 600, fill: 'var(--color-text-secondary)' }} dx={-8} width={74} />
                 <RechartsTooltip 
                   formatter={(value: any, name: any) => [formatCurrency(Number(value)), name === 'income' ? 'Pendapatan' : 'Kemarin']}
                   contentStyle={{ borderRadius: '12px', border: '1px solid var(--color-border-light)', background: 'var(--color-surface)' }}
@@ -494,9 +494,11 @@ const AnalyticsPro = () => {
           </div>
         </div>
 
-        {/* Top 5 Products Bar Chart */}
+        {/* Top Products Bar Chart */}
         <div style={{ background: 'var(--color-surface)', padding: '1.5rem', borderRadius: '16px', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', border: '1px solid var(--color-border-light)', overflow: 'hidden' }}>
-          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1.5rem', color: 'var(--color-text)' }}>Top 5 Produk Terlaris ({timeFilter === 'today' ? 'Hari Ini' : timeFilter === '7days' ? '7 Hari Terakhir' : timeFilter === 'month' ? 'Bulan Ini' : 'Tahun Ini'})</h3>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1.5rem', color: 'var(--color-text)' }}>
+            {topProducts.length > 0 ? `Top ${topProducts.length} Produk Terlaris` : 'Produk Terlaris'} ({timeFilter === 'today' ? 'Hari Ini' : timeFilter === '7days' ? '7 Hari Terakhir' : timeFilter === 'month' ? 'Bulan Ini' : 'Tahun Ini'})
+          </h3>
           <div style={{ width: '100%' }}>
             {topProducts.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginTop: '0.5rem' }}>

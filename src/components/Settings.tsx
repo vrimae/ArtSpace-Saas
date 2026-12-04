@@ -4,6 +4,7 @@ import { User, Lock, Mail, Store, Save, Moon, Sun, Phone, Tag, Plus, Trash2, Pen
 import { supabase } from '../lib/supabase';
 import { getCategories, saveCategories, renameCategoryInItems, getUser, invalidateAllDataCaches } from '../utils/storage';
 import { clearSystemCacheSafely, APP_CACHE_VERSION } from '../utils/systemCache';
+import { normalizeWaConfig } from '../utils/whatsapp';
 import { useToast } from './Toast';
 import { AuthContext } from '../App';
 
@@ -59,15 +60,8 @@ const Settings = () => {
     telegramBotToken: '',
     telegramChatId: '',
     geminiApiKey: '',
-    waGatewayToken: '',
-    waGatewayUrl: '/api/fonnte/send',
-    waGatewayProvider: 'fonnte',
-    waGatewayNumberKey: '',
-    waTestPhone: '',
     waCustomTemplate: '',
   });
-
-  const [waDeviceStatus, setWaDeviceStatus] = useState<{ checked: boolean; loading: boolean; phone?: string; name?: string; status?: string; error?: string }>({ checked: false, loading: false });
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const savedTheme = localStorage.getItem('theme') || localStorage.getItem('vrimae_theme');
@@ -88,8 +82,7 @@ const Settings = () => {
   useEffect(() => {
     getUser().then((user: any) => {
       if (user) {
-        const isSuperAdmin = user.email === 'bimdarmawa2@gmail.com' || user.email === 'vrimae23@gmail.com';
-        const defaultWaToken = isSuperAdmin ? 'SbmGAc1TxotP4TGuCGpS' : '';
+        const wa = normalizeWaConfig(user.user_metadata);
         setFormData(prev => ({
           ...prev,
           email: user.email || '',
@@ -103,11 +96,7 @@ const Settings = () => {
           telegramBotToken: user.user_metadata?.telegram_bot_token || '',
           telegramChatId: user.user_metadata?.telegram_chat_id || '',
           geminiApiKey: user.user_metadata?.gemini_api_key || '',
-          waGatewayToken: user.user_metadata?.wa_gateway_token || defaultWaToken,
-          waGatewayUrl: (user.user_metadata?.wa_gateway_url === 'https://api.fonnte.com/send') ? '/api/fonnte/send' : (user.user_metadata?.wa_gateway_url || '/api/fonnte/send'),
-          waGatewayProvider: user.user_metadata?.wa_gateway_provider || 'fonnte',
-          waGatewayNumberKey: user.user_metadata?.wa_gateway_number_key || '',
-          waCustomTemplate: user.user_metadata?.wa_custom_template || '',
+          waCustomTemplate: wa.customTemplate,
         }));
       }
     });
@@ -307,10 +296,6 @@ const Settings = () => {
           telegram_bot_token: formData.telegramBotToken,
           telegram_chat_id: formData.telegramChatId,
           gemini_api_key: formData.geminiApiKey,
-          wa_gateway_token: formData.waGatewayToken,
-          wa_gateway_url: formData.waGatewayUrl || '/api/fonnte/send',
-          wa_gateway_provider: formData.waGatewayProvider || 'fonnte',
-          wa_gateway_number_key: formData.waGatewayNumberKey || '',
           wa_custom_template: formData.waCustomTemplate,
         }
       };
@@ -382,96 +367,6 @@ const Settings = () => {
       showToast('error', 'Koneksi Gagal', error.message);
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleTestWAGateway = async () => {
-    if (!formData.waGatewayToken || !formData.waTestPhone) {
-      showToast('error', 'Gagal', 'Token/API Key WA Gateway dan No. HP Tujuan Test harus diisi.');
-      return;
-    }
-    if (formData.waGatewayProvider === 'watzap' && !formData.waGatewayNumberKey) {
-      showToast('error', 'Gagal', 'Number Key Watzap harus diisi.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      let phone = formData.waTestPhone.replace(/\D/g, '');
-      if (phone.startsWith('0')) phone = '62' + phone.slice(1);
-      else if (phone.startsWith('8')) phone = '62' + phone;
-
-      if (formData.waGatewayProvider === 'watzap') {
-        const response = await fetch('https://api.watzap.id/v1/sendMessage', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            api_key: formData.waGatewayToken,
-            number_key: formData.waGatewayNumberKey,
-            phone_no: phone,
-            message: '✅ *Test WhatsApp Gateway Vrimae*\n\nSelamat! Sistem kasir Vrimae Anda kini terhubung secara OTOMATIS ke Watzap.id TANPA PERLU MEMBUKA TAB/BROWSER.'
-          })
-        });
-        const result = await response.json();
-        if (result.status !== '200' && result.status !== 200) {
-          throw new Error(result.message || 'Gagal mengirim pesan via Watzap');
-        }
-      } else {
-        let url = formData.waGatewayUrl || '/api/fonnte/send';
-        if (url === 'https://api.fonnte.com/send' || url.includes('api.fonnte.com')) {
-          url = '/api/fonnte/send';
-        }
-        const fonnteData = new FormData();
-        fonnteData.append('target', phone);
-        fonnteData.append('message', '✅ *Test WhatsApp Gateway Vrimae*\n\nSelamat! Sistem kasir Vrimae Anda kini terhubung secara OTOMATIS ke WhatsApp pelanggan TANPA PERLU MEMBUKA TAB/BROWSER.');
-        fonnteData.append('countryCode', '62');
-
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Authorization': formData.waGatewayToken },
-          body: fonnteData
-        });
-        const result = await response.json();
-        if (result.status === false && result.reason) {
-          throw new Error(result.reason);
-        }
-      }
-      showToast('success', 'Berhasil', 'Pesan test terkirim otomatis di balik layar ke WA: ' + phone);
-    } catch (error: any) {
-      showToast('error', 'Koneksi WA Gateway Gagal', error.message || 'Periksa kembali token atau koneksi Anda.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCheckWADevice = async () => {
-    if (!formData.waGatewayToken) {
-      showToast('error', 'Token Kosong', 'Silakan masukkan Token API dari Fonnte milik akun toko Anda terlebih dahulu.');
-      return;
-    }
-    setWaDeviceStatus({ checked: false, loading: true });
-    try {
-      const res = await fetch('/api/fonnte/device', {
-        method: 'POST',
-        headers: { 'Authorization': formData.waGatewayToken }
-      });
-      const data = await res.json();
-      if (data && data.status === true) {
-        setWaDeviceStatus({
-          checked: true,
-          loading: false,
-          phone: data.device,
-          name: data.name,
-          status: data.device_status
-        });
-        showToast('success', 'Nomor WA Terverifikasi!', `Terhubung ke nomor: +${data.device} (${data.name || 'Aktif'})`);
-      } else {
-        setWaDeviceStatus({ checked: true, loading: false, error: data.reason || 'Token tidak sah atau perangkat terputus.' });
-        showToast('error', 'Gagal Verifikasi', data.reason || 'Token tidak sah atau perangkat terputus.');
-      }
-    } catch (e: any) {
-      setWaDeviceStatus({ checked: true, loading: false, error: 'Gagal menghubungi server Fonnte.' });
-      showToast('error', 'Gagal', 'Gagal menghubungi server Fonnte.');
     }
   };
 
@@ -723,107 +618,12 @@ const Settings = () => {
 
               <div className="form-group" style={{ marginTop: '1rem', paddingTop: '1.5rem', borderTop: '1px dashed var(--color-border)' }}>
                 <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.5rem', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <MessageCircle size={15} style={{ color: '#22C55E' }} /> WhatsApp Gateway (Pesan Otomatis Tanpa Buka Tab)
+                  <MessageCircle size={15} style={{ color: '#22C55E' }} /> WhatsApp Struk Otomatis (Langsung Buka WhatsApp)
                 </h3>
-                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
-                  <strong>Setiap Akun Memiliki Nomor Pengirim Sendiri:</strong> Anda dapat menghubungkan nomor WhatsApp khusus untuk toko Anda dengan menaruh <strong>Token API Fonnte</strong> milik Anda. Setiap transaksi yang diselesaikan oleh kasir di akun ini akan otomatis dikirimkan dari nomor WhatsApp yang dihubungkan!
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '0.5rem' }}>
+                  Setelah kasir memasukkan nomor WhatsApp pelanggan dan memverifikasi pembayaran, <strong>WhatsApp akan langsung terbuka otomatis</strong> dengan teks struk yang sudah terisi — tinggal klik Kirim (tanpa memerlukan Fonnte/gateway berbayar).
                 </p>
-                
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1rem', marginBottom: '1rem' }}>
-                  <div className="form-group mb-0">
-                    <label className="form-label" style={{ marginBottom: '0.4rem' }}>Provider WhatsApp Gateway</label>
-                    <select 
-                      className="form-input" 
-                      value={formData.waGatewayProvider} 
-                      onChange={e => setFormData({...formData, waGatewayProvider: e.target.value})}
-                      style={{ appearance: 'auto' }}
-                    >
-                      <option value="fonnte">Fonnte (Default)</option>
-                      <option value="watzap">Watzap.id</option>
-                    </select>
-                  </div>
-                </div>
-
-                {formData.waGatewayProvider === 'fonnte' && (
-                  <div className="settings-grid-2" style={{ marginBottom: '1rem' }}>
-                    <div className="form-group mb-0">
-                      <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-                        <span>Token API Fonnte</span>
-                        <button 
-                          type="button" 
-                          onClick={handleCheckWADevice}
-                          style={{ border: 'none', background: 'none', color: 'var(--color-primary)', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', padding: 0, textDecoration: 'underline' }}
-                        >
-                          {waDeviceStatus.loading ? '⏳ Memeriksa...' : '🔍 Cek Nomor Aktif'}
-                        </button>
-                      </label>
-                      <input 
-                        type="text" className="form-input" placeholder="Masukkan Token Rahasia Fonnte..."
-                        value={formData.waGatewayToken || ''} onChange={e => setFormData({...formData, waGatewayToken: e.target.value})} 
-                        style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                    <div className="form-group mb-0">
-                      <label className="form-label" style={{ marginBottom: '0.4rem' }}>URL Gateway API (Opsional)</label>
-                      <input 
-                        type="text" className="form-input" placeholder="/api/fonnte/send"
-                        value={formData.waGatewayUrl || ''} onChange={e => setFormData({...formData, waGatewayUrl: e.target.value})} 
-                        style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {formData.waGatewayProvider === 'watzap' && (
-                  <div className="settings-grid-2" style={{ marginBottom: '1rem' }}>
-                    <div className="form-group mb-0">
-                      <label className="form-label" style={{ marginBottom: '0.4rem' }}>API Key (Watzap)</label>
-                      <input 
-                        type="text" className="form-input" placeholder="Masukkan API Key Watzap Anda..."
-                        value={formData.waGatewayToken || ''} onChange={e => setFormData({...formData, waGatewayToken: e.target.value})} 
-                        style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                    <div className="form-group mb-0">
-                      <label className="form-label" style={{ marginBottom: '0.4rem' }}>Number Key (Watzap)</label>
-                      <input 
-                        type="text" className="form-input" placeholder="Masukkan Number Key WhatsApp..."
-                        value={formData.waGatewayNumberKey || ''} onChange={e => setFormData({...formData, waGatewayNumberKey: e.target.value})} 
-                        style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {waDeviceStatus.checked && (
-                  <div style={{ marginBottom: '1rem', padding: '0.75rem', borderRadius: '10px', background: waDeviceStatus.error ? 'rgba(239, 68, 68, 0.08)' : 'rgba(34, 197, 94, 0.08)', border: `1px solid ${waDeviceStatus.error ? 'rgba(239, 68, 68, 0.3)' : 'rgba(34, 197, 94, 0.3)'}`, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                    {waDeviceStatus.error ? (
-                      <>❌ <span style={{ color: '#EF4444', fontWeight: 600 }}>Gagal Verifikasi Nomor: {waDeviceStatus.error}</span></>
-                    ) : (
-                      <>🟢 <span style={{ color: '#22C55E', fontWeight: 700 }}>Nomor WA Pengirim Akun Ini: +{waDeviceStatus.phone} ({waDeviceStatus.name}) • Status: Terhubung!</span></>
-                    )}
-                  </div>
-                )}
-                <div className="form-group mb-0" style={{ maxWidth: '350px' }}>
-                  <label className="form-label">Uji Coba Kirim WA Tanpa Buka Tab</label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input 
-                      type="tel" className="form-input" placeholder="No. HP Anda (0812345...)"
-                      value={formData.waTestPhone || ''} onChange={e => setFormData({...formData, waTestPhone: e.target.value})} 
-                      style={{ fontSize: '0.85rem' }}
-                    />
-                    <button 
-                      type="button" 
-                      onClick={handleTestWAGateway}
-                      className="btn btn-outline"
-                      style={{ padding: '0 1rem', whiteSpace: 'nowrap', borderColor: '#22C55E', color: '#22C55E' }}
-                      title="Test Kirim Pesan"
-                    >
-                      <MessageCircle size={16} /> Test WA
-                    </button>
-                  </div>
-                </div>
-                <div className="form-group mb-0" style={{ marginTop: '1.25rem' }}>
+                <div className="form-group mb-0" style={{ marginTop: '1rem' }}>
                   <label className="form-label" style={{ fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span>📝 Template Pesan WhatsApp & Member Loyalty (Custom)</span>
                     <span style={{ fontSize: '0.75rem', color: 'var(--color-primary)', fontWeight: 400 }}>Opsional (Biarkan kosong untuk default)</span>

@@ -59,14 +59,6 @@
   ],
   "rewrites": [
     {
-      "source": "/api/fonnte/send",
-      "destination": "https://api.fonnte.com/send"
-    },
-    {
-      "source": "/api/fonnte/(.*)",
-      "destination": "https://api.fonnte.com/$1"
-    },
-    {
       "source": "/((?!api/|assets/|images/|.*\\..*).*)",
       "destination": "/index.html"
     }

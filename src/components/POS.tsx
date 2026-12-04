@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { useState, useEffect, useContext, useRef, useMemo, type FormEvent, type CSSProperties } from 'react';
 import { format } from 'date-fns';
 import { safeFormatDate } from '../utils/format';
-import { ShoppingCart, Check, Trash2, Plus, Minus, Settings, Image as ImageIcon, Pencil, Tag, Search, X, ChevronUp, ChevronDown, Printer, CheckCircle, Lock, MessageCircle, Phone } from 'lucide-react';
+import { ShoppingCart, Check, Trash2, Plus, Minus, Settings, Image as ImageIcon, Pencil, Tag, Search, X, ChevronUp, ChevronDown, Printer, CheckCircle, Lock, MessageCircle, Phone, Package } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Receipt from './Receipt';
 import type { Product, ProductCategory, ExtraItem } from '../types';
@@ -10,6 +10,15 @@ import { getProducts, addProduct, deleteProduct, addTransaction, updateProduct, 
 import { generateDynamicQRIS } from '../utils/qris';
 import { useToast } from './Toast';
 import { formatCurrencyInput } from '../utils/currencyInput';
+import {
+  type WaGatewayConfig,
+  formatWhatsAppPhone,
+  extractCorePhone,
+  normalizeWaConfig,
+  openPendingWhatsAppTab,
+  openWhatsAppWithMessage,
+  closePendingWhatsAppTab,
+} from '../utils/whatsapp';
 import { AuthContext } from '../App';
 import { supabase } from '../lib/supabase';
 import Cropper from 'react-easy-crop';
@@ -62,6 +71,10 @@ const POS = () => {
   const [showPaymentOptions, setShowPaymentOptions] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [cashierName, setCashierName] = useState('Kasir');
+  const [cashReceived, setCashReceived] = useState('');
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionReason, setActionReason] = useState({ name: '', reason: '' });
   const [lastTransaction, setLastTransaction] = useState<any>(null);
@@ -72,7 +85,7 @@ const POS = () => {
   const [qrisChargeAmount, setQrisChargeAmount] = useState(0);
   const [qrisString, setQrisString] = useState('');
   const [telegramConfig, setTelegramConfig] = useState({ token: '', chatId: '' });
-  const [waGatewayConfig, setWaGatewayConfig] = useState({ token: '', url: '/api/fonnte/send', provider: 'fonnte', numberKey: '', customTemplate: '', shopName: 'Vrimae' });
+  const [waGatewayConfig, setWaGatewayConfig] = useState<WaGatewayConfig>({ token: '', url: '/api/fonnte/send', provider: 'fonnte', numberKey: '', customTemplate: '', shopName: 'Vrimae' });
   const [isActiveSubscription, setIsActiveSubscription] = useState(true);
   const [memberPurchaseCount, setMemberPurchaseCount] = useState<number | null>(null);
   const [checkingMember, setCheckingMember] = useState(false);
@@ -102,7 +115,7 @@ const POS = () => {
       setMemberPurchaseCount(null);
       return;
     }
-    const corePhone = customerPhone.replace(/\D/g, '').replace(/^(62|0)/, '');
+    const corePhone = extractCorePhone(customerPhone);
     if (corePhone.length < 8) {
       setMemberPurchaseCount(null);
       return;
@@ -139,20 +152,19 @@ const POS = () => {
     return () => clearTimeout(timer);
   }, [customerPhone]);
 
-  const sendWhatsAppToMember = (tx: any, forceManual: boolean = false) => {
-    let phone = (tx.customerPhone || '').replace(/\D/g, '');
-    if (!phone) return;
-    if (phone.startsWith('0')) {
-      phone = '62' + phone.slice(1);
-    } else if (phone.startsWith('8')) {
-      phone = '62' + phone;
+  const sendWhatsAppToMember = (tx: any, preOpenedTab?: Window | null) => {
+    const phone = formatWhatsAppPhone(tx.customerPhone || '');
+    if (!phone) {
+      closePendingWhatsAppTab(preOpenedTab);
+      if (tx.customerPhone) {
+        showToast('error', 'Nomor WA Tidak Valid', 'Pastikan nomor WhatsApp minimal 9 digit (contoh: 08123456789).');
+      }
+      return;
     }
-    if (phone.length < 9) return;
-    
+
     // Clean currency format using normal ASCII space (prevents corrupted characters in WA)
     const formatCleanRupiah = (num: number) => 'Rp ' + Math.round(num || 0).toLocaleString('id-ID');
-    
-    let originalCalculatedTotal = 0;
+
     const itemsText = (tx.items || []).map((item: any) => {
       const productName = item.product?.name || item.name || 'Produk';
       const baseProductPrice = item.product?.price || 0;
@@ -161,18 +173,20 @@ const POS = () => {
       const baseUnit = baseProductPrice + addOnTotal + extrasTotal;
       const unitPrice = item.customUnitPrice !== undefined ? item.customUnitPrice : baseUnit;
       const qty = item.quantity || 1;
-      originalCalculatedTotal += (unitPrice * qty);
-      
+
       let line = `▪️ ${qty}x ${productName} (${formatCleanRupiah(qty * unitPrice)})`;
+      if ((item.addOns || []).length > 0) {
+        line += '\n   + ' + item.addOns.map((a: any) => a.name).join(', ');
+      }
       if (item.note) line += `\n   Catatan: ${item.note}`;
       return line;
     }).join('\n');
-    
+
     const isPO = tx.poStatus === 'pending' || tx.poStatus === 'po';
     const countVal = tx.purchaseCount || 1;
     const countText = isPO ? '' : `*Pembelian ke:* ${countVal} 🎉\n`;
     const rincianText = `*ID Order:* ${tx.transactionId || 'Baru'}\n${countText}${itemsText}`;
-    
+
     const totalVal = tx.poTotalAmount !== undefined ? tx.poTotalAmount : tx.total;
     const dpVal = tx.poDpAmount !== undefined ? tx.poDpAmount : tx.total;
     const sisaVal = Math.max(0, totalVal - dpVal);
@@ -187,7 +201,7 @@ const POS = () => {
     } else {
        totalText += ` (${tx.paymentMethod || 'Tunai'})`;
     }
-    
+
     const customerNameVal = tx.customerName || 'Pelanggan';
     const shopNameVal = waGatewayConfig.shopName || 'Vrimae';
 
@@ -207,63 +221,16 @@ const POS = () => {
         const loyaltyGreeting = countVal > 1
           ? `Terima kasih banyak telah menjadi *Member Setia* kami! 💖✨ Ini adalah *pembelian ke-${countVal}* Anda di *${shopNameVal}*! 🥳🔥`
           : `Selamat datang di *${shopNameVal}*! 💖✨ Terima kasih atas *pembelian perdana (ke-1)* Anda di toko kami! 🥳🔥`;
-          
+
         message = `Halo Kak *${customerNameVal}*,\n${loyaltyGreeting}\n\nBerikut rincian transaksi Anda:\n${rincianText}\n\n*Total Pembayaran:* ${totalText}\n\nKami sangat bangga dan bahagia melayani Anda. Ditunggu kedatangannya kembali ya! 😊🙏`;
       }
     }
-    
-    if (waGatewayConfig.token && !forceManual) {
-      if (waGatewayConfig.provider === 'watzap') {
-        fetch('https://api.watzap.id/v1/sendMessage', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            api_key: waGatewayConfig.token,
-            number_key: waGatewayConfig.numberKey,
-            phone_no: phone,
-            message: message
-          })
-        }).then(res => res.json()).then(data => {
-          if (data.status !== '200' && data.status !== 200) {
-            throw new Error(data.message || 'Gagal dari pihak Watzap');
-          }
-          showToast('success', 'Struk WA Terkirim!', `Pesan otomatis terkirim ke HP Member (${phone}) via Watzap.`);
-        }).catch(err => {
-          console.error('WA Gateway error:', err);
-          showToast('error', 'Gagal Kirim Otomatis', 'Koneksi WA Gateway terputus. Silakan gunakan tombol WhatsApp manual.');
-        });
-      } else {
-        let endpoint = waGatewayConfig.url || '/api/fonnte/send';
-        if (endpoint === 'https://api.fonnte.com/send' || endpoint.includes('api.fonnte.com')) {
-          endpoint = '/api/fonnte/send';
-        }
-        const fonnteData = new FormData();
-        fonnteData.append('target', phone);
-        fonnteData.append('message', message);
-        fonnteData.append('countryCode', '62');
 
-        fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Authorization': waGatewayConfig.token },
-          body: fonnteData
-        }).then(res => res.json()).then(data => {
-          console.log('WA Gateway response:', data);
-          if (data.status === false) {
-            throw new Error(data.reason || 'Gagal dari pihak Fonnte');
-          }
-          showToast('success', 'Struk WA Terkirim!', `Pesan otomatis terkirim ke HP Member (${phone}) di balik layar tanpa membuka tab.`);
-        }).catch(err => {
-          console.error('WA Gateway error:', err);
-          showToast('error', 'Gagal Kirim Otomatis', 'Koneksi WA Gateway terputus. Silakan gunakan tombol WhatsApp manual.');
-        });
-      }
+    const opened = openWhatsAppWithMessage(phone, message, preOpenedTab);
+    if (opened) {
+      showToast('success', 'WhatsApp Terbuka!', `Pesan struk untuk ${phone} sudah terisi — tinggal klik Kirim.`);
     } else {
-      // Manual trigger directly from user click (safe from pop-up blocker)
-      const url = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
-      window.open(url, '_blank');
-      if (!waGatewayConfig.token) {
-        showToast('info', 'Membuka WhatsApp Web', 'Tips: Hubungkan Token Fonnte di menu Setelan agar WA terkirim otomatis di balik layar!');
-      }
+      showToast('info', 'Siap Kirim WhatsApp', 'Klik tombol "Buka WhatsApp" di modal untuk mengirim struk.');
     }
   };
 
@@ -406,24 +373,17 @@ const POS = () => {
         setInventory(invData);
         setIsActiveSubscription(activeSub);
 
-        if (user?.user_metadata) {
-          if (user.user_metadata.qris_string) {
-            setQrisString(user.user_metadata.qris_string);
+        if (user) {
+          const meta = user.user_metadata || {};
+          setCashierName(meta.cashier_name || meta.full_name || user.email?.split('@')[0] || 'Kasir');
+          if (meta.qris_string) {
+            setQrisString(meta.qris_string);
           }
           setTelegramConfig({
-            token: user.user_metadata.telegram_bot_token || '',
-            chatId: user.user_metadata.telegram_chat_id || ''
+            token: meta.telegram_bot_token || '',
+            chatId: meta.telegram_chat_id || ''
           });
-          const isSuperAdmin = user.email === 'bimdarmawa2@gmail.com' || user.email === 'vrimae23@gmail.com';
-          const defaultWaToken = isSuperAdmin ? 'SbmGAc1TxotP4TGuCGpS' : '';
-          setWaGatewayConfig({
-            token: user.user_metadata.wa_gateway_token || defaultWaToken,
-            url: (user.user_metadata?.wa_gateway_url === 'https://api.fonnte.com/send') ? '/api/fonnte/send' : (user.user_metadata?.wa_gateway_url || '/api/fonnte/send'),
-            provider: user.user_metadata.wa_gateway_provider || 'fonnte',
-            numberKey: user.user_metadata.wa_gateway_number_key || '',
-            customTemplate: user.user_metadata.wa_custom_template || '',
-            shopName: user.user_metadata.shop_name || 'Vrimae'
-          });
+          setWaGatewayConfig(normalizeWaConfig(meta));
         }
       })
       .finally(() => {
@@ -565,10 +525,34 @@ const POS = () => {
 
   const calculateTotal = () => cart.reduce((sum, item) => sum + itemTotalPrice(item), 0);
 
+  const resetOrderState = () => {
+    setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setOrderType('langsung');
+    setPoPickupDate('');
+    setPoDpAmount('');
+    setCashReceived('');
+    setPaymentMethod('Tunai');
+    setMemberPurchaseCount(null);
+    setShowPaymentOptions(false);
+    setIsCheckoutOpen(false);
+  };
+
   const processTransaction = async () => {
+    if (submittingRef.current || cart.length === 0) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
+    // Open WhatsApp target tab synchronously inside click gesture so async awaits won't get popup-blocked
+    const preOpenedWaTab = openPendingWhatsAppTab(customerPhone);
     try {
       const totalAmount = calculateTotal();
+      const parsedDp = orderType === 'po' && poDpAmount ? Number(poDpAmount.replace(/\D/g, '')) : totalAmount;
+      const payableAmount = orderType === 'po' ? (parsedDp > 0 ? parsedDp : totalAmount) : totalAmount;
+      const numericCash = cashReceived ? Number(cashReceived.replace(/\D/g, '')) : payableAmount;
+      const cashGiven = paymentMethod === 'Tunai' ? numericCash : undefined;
+      const changeGiven = paymentMethod === 'Tunai' ? Math.max(0, numericCash - payableAmount) : undefined;
+
       const description = cart.map(item => {
         const addOnStr = item.addOns.length ? " (+" + item.addOns.map(a => a.name).join(', ') + ")" : "";
         const extraStr = item.extras && item.extras.length ? " (✦" + item.extras.map(e => `${e.name} ${e.quantity}${e.unit}`).join(', ') + ")" : "";
@@ -576,8 +560,7 @@ const POS = () => {
         return item.product.name + addOnStr + extraStr + noteStr + " (" + item.quantity + "x)";
       }).join(', ');
       
-      const cleanPhone = customerPhone.trim().replace(/\D/g, '');
-      const corePhone = cleanPhone.replace(/^(62|0)/, '');
+      const corePhone = extractCorePhone(customerPhone);
       const phoneTag = corePhone ? ` [WA: ${corePhone}]` : '';
       const baseDesc = customerName.trim() 
         ? `Pesanan: ${customerName.trim()} - ${description}` 
@@ -608,8 +591,13 @@ const POS = () => {
       
       const finishedTx = {
         items: [...cart],
+        subtotal: totalAmount,
+        discount: 0,
         total: totalAmount,
         paymentMethod,
+        cashReceived: cashGiven,
+        changeAmount: changeGiven,
+        cashierName,
         customerName: customerName.trim() || 'Umum',
         customerPhone: customerPhone.trim(),
         date: new Date(),
@@ -620,31 +608,21 @@ const POS = () => {
         poTotalAmount: orderType === 'po' ? totalAmount : undefined,
         poDpAmount: orderType === 'po' ? finalDpAmount : undefined
       };
+
+      // Deduct stock immediately and refresh inventory before finalizing
+      await deductInventory(finishedTx.items);
+      await fetchInventoryAndRecipes();
+
       setLastTransaction(finishedTx);
-      
-      setCart([]);
-      setCustomerName('');
-      setCustomerPhone('');
-      setOrderType('langsung');
-      setPoPickupDate('');
-      setPoDpAmount('');
-      setMemberPurchaseCount(null);
+      resetOrderState();
       setShowQRISModal(false);
       setShowSuccessModal(true);
       showToast('success', 'Penjualan Berhasil!', `Total: ${formatCurrency(totalAmount)}`);
 
-      // ⚡ ASYNC BACKGROUND EXECUTION (Non-Blocking Response to User)
-      // Pemotongan stok bahan/resep, update riwayat, & notifikasi dikerjakan secara asynchronous di background
-      setTimeout(() => {
-        deductInventory(finishedTx.items).then(() => {
-          fetchInventoryAndRecipes();
-        }).catch(err => console.error('Async inventory check error:', err));
-      }, 50);
-
-      if (finishedTx.customerPhone && waGatewayConfig.token) {
-        setTimeout(() => {
-          sendWhatsAppToMember(finishedTx);
-        }, 400);
+      if (formatWhatsAppPhone(finishedTx.customerPhone)) {
+        sendWhatsAppToMember(finishedTx, preOpenedWaTab);
+      } else {
+        closePendingWhatsAppTab(preOpenedWaTab);
       }
 
       // Telegram Notification
@@ -673,15 +651,17 @@ const POS = () => {
         }
       }
     } catch (error: any) {
+      closePendingWhatsAppTab(preOpenedWaTab);
       console.error(error);
       showToast('error', 'Gagal', error.message || 'Terjadi kesalahan saat memproses transaksi.');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleCheckout = async () => {
-    if (cart.length === 0 || isSubmitting) return;
+    if (cart.length === 0 || isSubmitting || submittingRef.current) return;
     setIsSubmitting(true);
     try {
 
@@ -713,6 +693,15 @@ const POS = () => {
     const totalAmount = calculateTotal();
     const parsedDp = orderType === 'po' && poDpAmount ? Number(poDpAmount.replace(/\D/g, '')) : totalAmount;
     const payableAmount = orderType === 'po' ? (parsedDp > 0 ? parsedDp : totalAmount) : totalAmount;
+
+    if (paymentMethod === 'Tunai' && cashReceived.trim() !== '') {
+      const cashNum = Number(cashReceived.replace(/\D/g, ''));
+      if (cashNum < payableAmount) {
+        showToast('error', 'Uang Tunai Kurang', `Nominal uang diterima (${formatCurrency(cashNum)}) kurang dari tagihan (${formatCurrency(payableAmount)}).`);
+        setIsSubmitting(false);
+        return;
+      }
+    }
     
     // QRIS Flow
     if (['QRIS', 'DANA', 'SeaBank'].includes(paymentMethod)) {
@@ -735,6 +724,7 @@ const POS = () => {
     } catch (error: any) {
       console.error(error);
       showToast('error', 'Gagal', error.message || 'Terjadi kesalahan saat memproses transaksi.');
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -742,12 +732,17 @@ const POS = () => {
   const handleAddMenu = async (e: FormEvent) => {
     e.preventDefault();
     if (!newMenu.name || !newMenu.price || isSubmitting) return;
+    const parsedPrice = parseFloat(newMenu.price);
+    if (isNaN(parsedPrice) || parsedPrice <= 0) {
+      showToast('error', 'Harga Tidak Valid', 'Harga produk harus lebih dari Rp 0 sebelum ditampilkan di Kasir.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const menuName = newMenu.name;
-      const price = parseFloat(newMenu.price);
+      const price = parsedPrice;
       const category = newMenu.category;
-      const image = newMenu.image || '/default-item.svg';
+      const image = newMenu.image || '';
       const recipes = newMenu.recipes || [];
 
       if (editingMenuId) {
@@ -868,10 +863,13 @@ const POS = () => {
     boxShadow: 'none',
   });
 
+  const zeroPriceProducts = useMemo(() => products.filter(p => !(Number(p.price) > 0)), [products]);
+
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: products.length, other: 0 };
+    const validProducts = products.filter(p => Number(p.price) > 0);
+    const counts: Record<string, number> = { all: validProducts.length, other: 0 };
     categories.forEach(cat => { counts[cat] = 0; });
-    products.forEach(p => {
+    validProducts.forEach(p => {
       if (!p.category || !categories.includes(p.category)) {
         counts.other = (counts.other || 0) + 1;
       } else {
@@ -884,6 +882,7 @@ const POS = () => {
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter(p => {
+      if (!(Number(p.price) > 0)) return false;
       if (categoryFilter !== 'all') {
         if (categoryFilter === 'other') {
           if (p.category && categories.includes(p.category)) return false;
@@ -917,6 +916,13 @@ const POS = () => {
             <div style={{ fontWeight: 700 }}>Trial atau Masa Aktif Anda Telah Berakhir</div>
             <div style={{ fontSize: '0.85rem', opacity: 0.9 }}>Kasir dalam mode hanya-lihat. Anda tidak dapat memproses penjualan atau menambah menu baru sampai langganan diaktifkan kembali. Data Anda tetap aman.</div>
           </div>
+        </div>
+      )}
+
+      {isAdmin && zeroPriceProducts.length > 0 && (
+        <div style={{ background: 'var(--color-warning-bg)', color: 'var(--color-warning)', padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-warning)', marginBottom: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', fontSize: '0.85rem' }}>
+          <span><strong>{zeroPriceProducts.length} produk</strong> disembunyikan dari grid Kasir karena harga masih Rp 0 ({zeroPriceProducts.map(p => p.name).join(', ')}).</span>
+          <button className="btn btn-outline" style={{ minHeight: '34px', padding: '0.3rem 0.75rem', fontSize: '0.78rem' }} onClick={() => { setIsMenuModalOpen(true); setMenuTab('menu'); }}>Atur Harga</button>
         </div>
       )}
 
@@ -1085,20 +1091,51 @@ const POS = () => {
                 (e.currentTarget as HTMLDivElement).style.boxShadow = '0 2px 8px rgba(0,0,0,0.07)';
               }}
             >
-              {/* ── Foto ── */}
+              {/* ── Foto / Placeholder Rapi ── */}
               <div style={{ position: 'relative', width: '100%', height: '200px', flexShrink: 0, overflow: 'hidden', borderRadius: '14px 14px 0 0' }}>
-                <img
-                  src={product.image || '/default-item.svg'}
-                  alt={product.name}
-                  loading="lazy"
-                  draggable={false}
-                  onError={(e) => {
-                    if (!e.currentTarget.src.endsWith('/default-item.svg')) {
-                      e.currentTarget.src = '/default-item.svg';
-                    }
-                  }}
-                  style={{ width: '100%', height: '200px', objectFit: 'cover', display: 'block' }}
-                />
+                {!product.image || product.image === '/default-item.svg' || failedImages[product.id] ? (
+                  <div style={{
+                    width: '100%',
+                    height: '200px',
+                    background: 'linear-gradient(135deg, rgba(37,99,235,0.16) 0%, rgba(236,72,153,0.16) 100%)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '0.5rem',
+                    padding: '1rem',
+                    textAlign: 'center',
+                  }}>
+                    <div style={{
+                      width: 52,
+                      height: 52,
+                      borderRadius: '14px',
+                      background: 'linear-gradient(135deg, var(--color-primary), var(--color-primary-light))',
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      boxShadow: '0 6px 16px rgba(37,99,235,0.28)',
+                    }}>
+                      <Package size={24} />
+                    </div>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-text)', lineHeight: 1.25 }}>
+                      {product.name}
+                    </div>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--color-primary)', background: 'var(--color-surface)', padding: '2px 8px', borderRadius: '999px' }}>
+                      {product.category || 'Menu'}
+                    </span>
+                  </div>
+                ) : (
+                  <img
+                    src={product.image}
+                    alt={product.name}
+                    loading="lazy"
+                    draggable={false}
+                    onError={() => setFailedImages(prev => ({ ...prev, [product.id]: true }))}
+                    style={{ width: '100%', height: '200px', objectFit: 'cover', display: 'block' }}
+                  />
+                )}
               </div>
 
               {/* ── Info di bawah foto ── */}
@@ -1173,31 +1210,31 @@ const POS = () => {
             ) : (
               <div className="flex flex-col gap-3">
                 {cart.map(item => (
-                  <div key={item.cartKey} className="pb-3 border-b">
-                    <div className="flex justify-between items-start">
-                      <div style={{ flex: 1, minWidth: 0, marginRight: '0.5rem' }}>
-                        <div className="font-semibold text-sm" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.product.name}</div>
+                  <div key={item.cartKey} className="pb-3 border-b" style={{ paddingBottom: '0.85rem' }}>
+                    <div className="flex justify-between items-start gap-2">
+                      <div style={{ flex: 1, minWidth: 0, marginRight: '0.35rem' }}>
+                        <div className="font-semibold" style={{ fontSize: '0.94rem', lineHeight: 1.35, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.product.name}</div>
                         {item.addOns.length > 0 && (
-                          <div style={{ fontSize: '0.7rem', color: 'var(--color-primary)', fontWeight: 600, marginTop: '0.15rem' }}>
-                            + {item.addOns.map(a => a.name).join(', ')}
+                          <div style={{ fontSize: '0.8125rem', color: 'var(--color-primary)', fontWeight: 600, marginTop: '0.25rem', lineHeight: 1.35 }}>
+                            + {item.addOns.map(a => a.price > 0 ? `${a.name} (+${formatCurrency(a.price)})` : a.name).join(', ')}
                           </div>
                         )}
                         {item.extras && item.extras.length > 0 && (
-                          <div style={{ fontSize: '0.7rem', color: 'var(--color-expense)', fontWeight: 600, marginTop: '0.15rem' }}>
+                          <div style={{ fontSize: '0.8125rem', color: 'var(--color-expense)', fontWeight: 600, marginTop: '0.25rem', lineHeight: 1.35 }}>
                             ✦ {item.extras.map(e => `${e.name} ${e.quantity}${e.unit}`).join(', ')}
                           </div>
                         )}
                         {item.note && (
-                          <div style={{ fontSize: '0.7rem', color: 'var(--color-text-secondary)', fontStyle: 'italic', marginTop: '0.15rem' }}>
+                          <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', fontStyle: 'italic', marginTop: '0.25rem' }}>
                             Catatan: {item.note}
                           </div>
                         )}
-                        <div className="text-muted text-xs flex items-center gap-2" style={{ marginTop: '0.2rem' }}>
+                        <div className="text-muted flex items-center gap-2" style={{ fontSize: '0.84rem', marginTop: '0.3rem', flexWrap: 'wrap' }}>
                           <span 
                             onClick={() => setEditingCartItem({ cartKey: item.cartKey, price: (item.customUnitPrice !== undefined ? item.customUnitPrice : getBaseUnitPrice(item)).toString() })}
-                            style={{ cursor: 'pointer', borderBottom: '1px dashed var(--color-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px', WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation', userSelect: 'none', minHeight: '32px', padding: '2px 4px' }}
+                            style={{ cursor: 'pointer', borderBottom: '1px dashed var(--color-primary)', display: 'inline-flex', alignItems: 'center', gap: '4px', WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation', userSelect: 'none', minHeight: '30px', padding: '2px 4px' }}
                           >
-                            {formatCurrency(item.customUnitPrice !== undefined ? item.customUnitPrice : getBaseUnitPrice(item))} <Pencil size={10} />
+                            {formatCurrency(item.customUnitPrice !== undefined ? item.customUnitPrice : getBaseUnitPrice(item))} <Pencil size={11} />
                           </span>
                           × {item.quantity} = <span className="font-semibold text-primary">{formatCurrency(itemTotalPrice(item))}</span>
                           {item.customUnitPrice !== undefined && (
@@ -1252,34 +1289,34 @@ const POS = () => {
             </button>
 
             <div className={`payment-options-container ${showPaymentOptions ? 'show' : ''}`}>
-                <div style={{ marginBottom: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.65rem', background: 'rgba(236, 72, 153, 0.04)', padding: '0.75rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.15)' }}>
+                <div style={{ marginBottom: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.8rem', background: 'rgba(236, 72, 153, 0.04)', padding: '0.9rem', borderRadius: '12px', border: '1px solid rgba(236, 72, 153, 0.15)' }}>
                   
-                  <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                    <button type="button" onClick={() => setOrderType('langsung')} style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: `1px solid ${orderType === 'langsung' ? 'var(--color-primary)' : 'var(--color-border)'}`, background: orderType === 'langsung' ? 'rgba(236, 72, 153, 0.1)' : 'var(--color-surface)', color: orderType === 'langsung' ? 'var(--color-primary)' : 'var(--color-text)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', transition: 'all 0.2s' }}>Langsung</button>
-                    <button type="button" onClick={() => setOrderType('po')} style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: `1px solid ${orderType === 'po' ? 'var(--color-primary)' : 'var(--color-border)'}`, background: orderType === 'po' ? 'rgba(236, 72, 153, 0.1)' : 'var(--color-surface)', color: orderType === 'po' ? 'var(--color-primary)' : 'var(--color-text)', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', transition: 'all 0.2s' }}>Pre-Order (PO)</button>
+                  <div style={{ display: 'flex', gap: '0.6rem' }}>
+                    <button type="button" onClick={() => setOrderType('langsung')} style={{ flex: 1, padding: '0.65rem', borderRadius: '8px', border: `1px solid ${orderType === 'langsung' ? 'var(--color-primary)' : 'var(--color-border)'}`, background: orderType === 'langsung' ? 'rgba(236, 72, 153, 0.1)' : 'var(--color-surface)', color: orderType === 'langsung' ? 'var(--color-primary)' : 'var(--color-text)', fontWeight: 700, fontSize: '0.88rem', cursor: 'pointer', transition: 'all 0.2s' }}>Langsung</button>
+                    <button type="button" onClick={() => setOrderType('po')} style={{ flex: 1, padding: '0.65rem', borderRadius: '8px', border: `1px solid ${orderType === 'po' ? 'var(--color-primary)' : 'var(--color-border)'}`, background: orderType === 'po' ? 'rgba(236, 72, 153, 0.1)' : 'var(--color-surface)', color: orderType === 'po' ? 'var(--color-primary)' : 'var(--color-text)', fontWeight: 700, fontSize: '0.88rem', cursor: 'pointer', transition: 'all 0.2s' }}>Pre-Order (PO)</button>
                   </div>
                   
                   {orderType === 'po' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '0.25rem' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                       <div>
-                        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-secondary)', marginBottom: '0.25rem', display: 'block' }}>Tanggal Pengambilan (PO)</label>
+                        <label style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--color-text-secondary)', marginBottom: '0.3rem', display: 'block' }}>Tanggal Pengambilan (PO)</label>
                         <input
                           type="datetime-local"
                           value={poPickupDate}
                           onChange={(e) => setPoPickupDate(e.target.value)}
-                          style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid var(--color-border)', background: 'var(--color-surface)', fontSize: '0.85rem', color: 'var(--color-text)', outline: 'none' }}
+                          style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: '1px solid var(--color-border)', background: 'var(--color-surface)', fontSize: '0.88rem', color: 'var(--color-text)', outline: 'none' }}
                           onFocus={(e) => e.target.style.borderColor = 'var(--color-primary)'}
                           onBlur={(e) => e.target.style.borderColor = 'var(--color-border)'}
                         />
                       </div>
                       <div>
-                        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-secondary)', marginBottom: '0.25rem', display: 'block' }}>Panjar / DP (Kosongkan jika lunas)</label>
+                        <label style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--color-text-secondary)', marginBottom: '0.3rem', display: 'block' }}>Panjar / DP (Kosongkan jika lunas)</label>
                         <input
                           type="text"
                           placeholder={`Maks: Rp ${calculateTotal().toLocaleString('id-ID')}`}
                           value={poDpAmount}
                           onChange={(e) => setPoDpAmount(formatCurrencyInput(e.target.value))}
-                          style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid var(--color-border)', background: 'var(--color-surface)', fontSize: '0.85rem', color: 'var(--color-text)', outline: 'none' }}
+                          style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: '1px solid var(--color-border)', background: 'var(--color-surface)', fontSize: '0.88rem', color: 'var(--color-text)', outline: 'none' }}
                           onFocus={(e) => e.target.style.borderColor = 'var(--color-primary)'}
                           onBlur={(e) => e.target.style.borderColor = 'var(--color-border)'}
                         />
@@ -1287,8 +1324,8 @@ const POS = () => {
                     </div>
                   )}
 
-                  <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.5rem' }}>
-                    <MessageCircle size={15} color="#22C55E" /> WhatsApp & Member Loyalty
+                  <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '0.25rem' }}>
+                    <MessageCircle size={16} color="#22C55E" /> WhatsApp & Member Loyalty
                   </div>
                   <input
                     type="text"
@@ -1297,11 +1334,11 @@ const POS = () => {
                     onChange={(e) => setCustomerName(e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '0.65rem 0.85rem',
+                      padding: '0.7rem 0.9rem',
                       borderRadius: '10px',
                       border: '1px solid var(--color-border)',
                       background: 'var(--color-surface)',
-                      fontSize: '0.85rem',
+                      fontSize: '0.88rem',
                       color: 'var(--color-text)',
                       outline: 'none',
                       transition: 'border-color 0.2s',
@@ -1316,11 +1353,11 @@ const POS = () => {
                     onChange={(e) => setCustomerPhone(e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '0.65rem 0.85rem',
+                      padding: '0.7rem 0.9rem',
                       borderRadius: '10px',
                       border: '1px solid var(--color-border)',
                       background: 'var(--color-surface)',
-                      fontSize: '0.85rem',
+                      fontSize: '0.88rem',
                       color: 'var(--color-text)',
                       outline: 'none',
                       transition: 'border-color 0.2s',
@@ -1329,17 +1366,17 @@ const POS = () => {
                     onBlur={(e) => e.target.style.borderColor = 'var(--color-border)'}
                   />
                   {checkingMember && (
-                    <div style={{ fontSize: '0.78rem', color: 'var(--color-primary)', fontWeight: 600 }}>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--color-primary)', fontWeight: 600 }}>
                       ⏳ Memeriksa riwayat kunjungan member...
                     </div>
                   )}
                   {!checkingMember && memberPurchaseCount !== null && (
                     <div style={{
-                      padding: '0.5rem 0.75rem',
+                      padding: '0.55rem 0.8rem',
                       background: memberPurchaseCount > 0 ? 'rgba(59, 130, 246, 0.12)' : 'rgba(34, 197, 94, 0.12)',
                       border: `1px solid ${memberPurchaseCount > 0 ? 'rgba(59, 130, 246, 0.35)' : 'rgba(34, 197, 94, 0.35)'}`,
                       borderRadius: '8px',
-                      fontSize: '0.78rem',
+                      fontSize: '0.82rem',
                       fontWeight: 600,
                       color: memberPurchaseCount > 0 ? '#3B82F6' : '#16A34A',
                       display: 'flex',
@@ -1353,23 +1390,47 @@ const POS = () => {
                       )}
                     </div>
                   )}
-                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', lineHeight: 1.3 }}>
-                    ✨ <em>Saat pesanan selesai, struk digital & ucapan otomatis dikirim via WhatsApp!</em>
+                  <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
+                    ✨ <em>Setelah verifikasi pembayaran, WhatsApp otomatis terbuka dengan teks struk siap kirim!</em>
                   </div>
                 </div>
                 
-                <div className="flex flex-wrap gap-2 mb-4">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.5rem', marginBottom: '1rem' }}>
                   {['Tunai', 'QRIS', 'DANA', 'SeaBank', 'Transfer', 'Lainnya'].map(method => (
                     <button 
                       key={method}
                       className={`btn ${paymentMethod === method ? 'btn-primary' : 'btn-outline'}`}
                       onClick={() => setPaymentMethod(method as any)}
-                      style={{ padding: '0.5rem 0.8rem', fontWeight: 600, flexShrink: 0, fontSize: '0.85rem', flexGrow: 1 }}
+                      style={{ padding: '0.55rem 0.65rem', minHeight: '42px', fontWeight: 700, fontSize: '0.85rem' }}
                     >
                       {method}
                     </button>
                   ))}
                 </div>
+
+                {paymentMethod === 'Tunai' && cart.length > 0 && (
+                  <div style={{ marginBottom: '1rem', padding: '0.75rem', borderRadius: '10px', background: 'var(--color-surface-alt)', border: '1px solid var(--color-border)' }}>
+                    <label style={{ fontSize: '0.8125rem', fontWeight: 700, color: 'var(--color-text-secondary)', display: 'block', marginBottom: '0.4rem' }}>
+                      Uang Diterima (Tunai)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder={`Pas: ${formatCurrency(calculateTotal())}`}
+                      value={cashReceived ? formatCurrencyInput(cashReceived) : ''}
+                      onChange={(e) => setCashReceived(e.target.value.replace(/\D/g, ''))}
+                      style={{ width: '100%', padding: '0.6rem 0.85rem', borderRadius: '8px', border: '1px solid var(--color-border)', background: 'var(--color-surface)', fontSize: '0.92rem', fontWeight: 700, color: 'var(--color-text)' }}
+                    />
+                    {cashReceived && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.5rem', fontSize: '0.84rem', fontWeight: 700 }}>
+                        <span style={{ color: 'var(--color-text-secondary)' }}>Kembalian</span>
+                        <span style={{ color: Number(cashReceived.replace(/\D/g, '')) >= calculateTotal() ? 'var(--color-income)' : 'var(--color-expense)' }}>
+                          {formatCurrency(Math.max(0, Number(cashReceived.replace(/\D/g, '')) - calculateTotal()))}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
             <div className="flex justify-between items-center mb-4">
@@ -1423,7 +1484,13 @@ const POS = () => {
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem', background: 'var(--color-primary-lighter)', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                <img src={selectedProduct.image} alt={selectedProduct.name} style={{ width: 56, height: 56, borderRadius: 'var(--radius-md)', objectFit: 'cover', flexShrink: 0 }} />
+                {!selectedProduct.image || selectedProduct.image === '/default-item.svg' || failedImages[selectedProduct.id] ? (
+                  <div style={{ width: 56, height: 56, borderRadius: 'var(--radius-md)', background: 'linear-gradient(135deg, var(--color-primary), var(--color-primary-light))', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <Package size={24} />
+                  </div>
+                ) : (
+                  <img src={selectedProduct.image} alt={selectedProduct.name} style={{ width: 56, height: 56, borderRadius: 'var(--radius-md)', objectFit: 'cover', flexShrink: 0 }} />
+                )}
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Harga dasar</div>
@@ -2017,7 +2084,7 @@ const POS = () => {
         <div 
           className="modal-overlay" 
           style={{ zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center' }} 
-          onClick={() => { setShowSuccessModal(false); setLastTransaction(null); setIsCheckoutOpen(false); }}
+          onClick={() => { setShowSuccessModal(false); setLastTransaction(null); resetOrderState(); }}
         >
           <div 
             className="modal-content" 
@@ -2025,7 +2092,7 @@ const POS = () => {
             onClick={e => e.stopPropagation()}
           >
             <button 
-              onClick={() => { setShowSuccessModal(false); setLastTransaction(null); setIsCheckoutOpen(false); }} 
+              onClick={() => { setShowSuccessModal(false); setLastTransaction(null); resetOrderState(); }} 
               className="modal-close-btn"
             >
               <X size={24} strokeWidth={2.5} />
@@ -2044,7 +2111,7 @@ const POS = () => {
                 <div>
                   <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-text)' }}>Member: {lastTransaction.customerName || 'Pelanggan'} ({lastTransaction.customerPhone}) {lastTransaction.purchaseCount ? `• Pembelian ke-${lastTransaction.purchaseCount} 🎉` : ''}</div>
                   <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                    {waGatewayConfig.token ? 'Pesan ucapan & struk WhatsApp dikirim otomatis!' : 'Klik tombol di bawah untuk mengirim struk WhatsApp.'}
+                    WhatsApp otomatis terbuka dengan teks struk — tinggal klik Kirim!
                   </div>
                 </div>
               </div>
@@ -2052,24 +2119,13 @@ const POS = () => {
             
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {lastTransaction.customerPhone && (
-                <>
-                  <button 
-                    className="btn" 
-                    onClick={() => sendWhatsAppToMember(lastTransaction, false)}
-                    style={{ padding: '0.85rem', width: '100%', background: 'linear-gradient(135deg, #22C55E 0%, #16A34A 100%)', color: '#fff', border: 'none', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', boxShadow: '0 4px 12px rgba(34, 197, 94, 0.3)', cursor: 'pointer', borderRadius: 'var(--radius-md)' }}
-                  >
-                    <MessageCircle size={18} /> {waGatewayConfig.token ? 'Kirim Ulang WA (Otomatis)' : 'Kirim Struk WhatsApp'}
-                  </button>
-                  {waGatewayConfig.token && (
-                    <button 
-                      className="btn" 
-                      onClick={() => sendWhatsAppToMember(lastTransaction, true)}
-                      style={{ padding: '0.85rem', width: '100%', background: 'var(--color-surface)', color: '#22C55E', border: '1px solid #22C55E', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer', borderRadius: 'var(--radius-md)' }}
-                    >
-                      Buka WhatsApp Web (Manual)
-                    </button>
-                  )}
-                </>
+                <button 
+                  className="btn" 
+                  onClick={() => sendWhatsAppToMember(lastTransaction)}
+                  style={{ padding: '0.85rem', width: '100%', background: 'linear-gradient(135deg, #22C55E 0%, #16A34A 100%)', color: '#fff', border: 'none', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', boxShadow: '0 4px 12px rgba(34, 197, 94, 0.3)', cursor: 'pointer', borderRadius: 'var(--radius-md)' }}
+                >
+                  <MessageCircle size={18} /> Buka Ulang WhatsApp
+                </button>
               )}
               <div style={{ display: 'flex', gap: '0.5rem', width: '100%' }}>
                 <button 
@@ -2098,7 +2154,7 @@ const POS = () => {
                 onClick={() => {
                   setShowSuccessModal(false);
                   setLastTransaction(null);
-                  setIsCheckoutOpen(false);
+                  resetOrderState();
                 }}
                 style={{ padding: '0.85rem', width: '100%' }}
               >

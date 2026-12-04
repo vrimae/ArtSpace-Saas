@@ -13,6 +13,17 @@ interface ReceiptProps {
 export function ReceiptInner({ transaction, storeInfo }: { transaction: any; storeInfo: any }) {
   if (!transaction) return null;
 
+  const cashierDisplay = transaction.cashierName || storeInfo.cashierName || 'Kasir';
+  const computedSubtotal = (transaction.items || []).reduce((sum: number, item: any) => {
+    const addOnTotal = item.addOns?.reduce((s: number, a: any) => s + (a.price || 0), 0) || 0;
+    const extrasTotal = item.extras?.reduce((s: number, e: any) => s + ((e.pricePerUnit || 0) * (e.quantity || 1)), 0) || 0;
+    const basePrice = (item.product?.price || 0) + addOnTotal + extrasTotal;
+    const pricePerItem = item.customUnitPrice !== undefined ? item.customUnitPrice : basePrice;
+    return sum + pricePerItem * (item.quantity || 1);
+  }, 0);
+  const subtotal = transaction.subtotal !== undefined ? transaction.subtotal : computedSubtotal;
+  const discount = Number(transaction.discount || 0);
+
   return (
     <>
       <div className="receipt-header">
@@ -39,7 +50,7 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
       <div className="receipt-meta">
         <div><span>Tgl:</span> <span>{safeFormatDate(transaction?.date, 'dd/MM/yy HH:mm')}</span></div>
         <div><span>Trx:</span> <span>{transaction.transactionId}</span></div>
-        <div><span>Ksr:</span> <span>Kasir</span></div>
+        <div><span>Ksr:</span> <span>{cashierDisplay}</span></div>
         {transaction.customerName && (
           <div><span>Plg:</span> <span>{transaction.customerName}</span></div>
         )}
@@ -49,8 +60,8 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
 
       <div className="receipt-items">
         {(transaction.items || []).map((item: any, idx: number) => {
-          const addOnTotal = item.addOns?.reduce((s: number, a: any) => s + a.price, 0) || 0;
-          const extrasTotal = item.extras?.reduce((s: number, e: any) => s + (e.pricePerUnit * e.quantity), 0) || 0;
+          const addOnTotal = item.addOns?.reduce((s: number, a: any) => s + (a.price || 0), 0) || 0;
+          const extrasTotal = item.extras?.reduce((s: number, e: any) => s + ((e.pricePerUnit || 0) * (e.quantity || 1)), 0) || 0;
           const basePrice = (item.product?.price || 0) + addOnTotal + extrasTotal;
           const pricePerItem = item.customUnitPrice !== undefined ? item.customUnitPrice : basePrice;
           const lineTotal = pricePerItem * (item.quantity || 1);
@@ -62,10 +73,16 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
                 <div className="receipt-item-sub" style={{ fontStyle: 'italic' }}>Catatan: {item.note}</div>
               )}
               {item.addOns?.map((a: any, i: number) => (
-                <div key={`addon-${i}`} className="receipt-item-sub">+ {a.name}</div>
+                <div key={`addon-${i}`} className="receipt-item-sub" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>+ {a.name}</span>
+                  {Number(a.price) > 0 && <span>+{formatCurrency(Number(a.price))}</span>}
+                </div>
               ))}
               {item.extras?.map((e: any, i: number) => (
-                <div key={`extra-${i}`} className="receipt-item-sub">✦ {e.name} {e.quantity}{e.unit}</div>
+                <div key={`extra-${i}`} className="receipt-item-sub" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>✦ {e.name} {e.quantity}{e.unit}</span>
+                  {Number(e.pricePerUnit) > 0 && <span>+{formatCurrency(Number(e.pricePerUnit) * Number(e.quantity || 1))}</span>}
+                </div>
               ))}
               <div className="receipt-item-calc">
                 <span>{item.quantity} x {formatCurrency(pricePerItem)}</span>
@@ -79,6 +96,16 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
       <div className="receipt-divider">--------------------------------</div>
 
       <div className="receipt-totals">
+        <div className="receipt-total-row" style={{ fontSize: '11px', fontWeight: 'normal', color: '#444' }}>
+          <span>Subtotal:</span>
+          <span>{formatCurrency(subtotal)}</span>
+        </div>
+        {discount > 0 && (
+          <div className="receipt-total-row" style={{ fontSize: '11px', fontWeight: 'normal', color: '#444' }}>
+            <span>Diskon:</span>
+            <span>-{formatCurrency(discount)}</span>
+          </div>
+        )}
         <div className="receipt-total-row">
           <span>Total:</span>
           <span>{formatCurrency(transaction.total)}</span>
@@ -87,6 +114,18 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
           <span>Pembayaran:</span>
           <span>{transaction.paymentMethod}</span>
         </div>
+        {transaction.paymentMethod === 'Tunai' && transaction.cashReceived !== undefined && Number(transaction.cashReceived) > 0 && (
+          <>
+            <div className="receipt-total-row" style={{ fontSize: '11px', fontWeight: 'normal', color: '#444' }}>
+              <span>Uang Diterima:</span>
+              <span>{formatCurrency(Number(transaction.cashReceived))}</span>
+            </div>
+            <div className="receipt-total-row" style={{ fontSize: '11px', fontWeight: 'bold', color: '#111' }}>
+              <span>Kembalian:</span>
+              <span>{formatCurrency(transaction.changeAmount !== undefined ? Number(transaction.changeAmount) : Math.max(0, Number(transaction.cashReceived) - Number(transaction.total)))}</span>
+            </div>
+          </>
+        )}
       </div>
 
       {transaction.poStatus && (
@@ -128,6 +167,7 @@ export function ReceiptInner({ transaction, storeInfo }: { transaction: any; sto
 export default function Receipt({ transaction, showPreviewModal, onClosePreview }: ReceiptProps) {
   const [storeInfo, setStoreInfo] = useState({
     shopName: 'Vrimae Store',
+    cashierName: 'Kasir',
     address: '',
     phone: '',
     footer: 'Terima Kasih Atas Kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
@@ -137,13 +177,15 @@ export default function Receipt({ transaction, showPreviewModal, onClosePreview 
   useEffect(() => {
     let mounted = true;
     getUser().then((user: any) => {
-      if (mounted && user?.user_metadata) {
+      if (mounted && user) {
+        const meta = user.user_metadata || {};
         setStoreInfo({
-          shopName: user.user_metadata.shop_name || 'Vrimae Store',
-          address: user.user_metadata.receipt_address || '',
-          phone: user.user_metadata.phone || '',
-          footer: user.user_metadata.receipt_footer || 'Terima Kasih Atas Kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
-          logoUrl: user.user_metadata.avatar_url || null,
+          shopName: meta.shop_name || 'Vrimae Store',
+          cashierName: meta.cashier_name || meta.full_name || user.email?.split('@')[0] || 'Kasir',
+          address: meta.receipt_address || '',
+          phone: meta.phone || '',
+          footer: meta.receipt_footer || 'Terima Kasih Atas Kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
+          logoUrl: meta.avatar_url || null,
         });
       }
     });

@@ -2,6 +2,15 @@ import { useState, useEffect, useContext, useMemo } from 'react';
 import { AuthContext } from '../App';
 import { getTransactions, updateTransaction, addTransaction, getUser } from '../utils/storage';
 import { safeFormatDate } from '../utils/format';
+import {
+  type WaGatewayConfig,
+  formatWhatsAppPhone,
+  extractCorePhone,
+  normalizeWaConfig,
+  openPendingWhatsAppTab,
+  openWhatsAppWithMessage,
+  closePendingWhatsAppTab,
+} from '../utils/whatsapp';
 import { CheckCircle2, Clock, Search, MessageCircle, X, Pencil, Trash2 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { generateDynamicQRIS } from '../utils/qris';
@@ -13,7 +22,7 @@ const POList = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [waGatewayConfig, setWaGatewayConfig] = useState({ token: '', url: '/api/fonnte/send', provider: 'fonnte', numberKey: '', customTemplate: '', shopName: 'Vrimae' });
+  const [waGatewayConfig, setWaGatewayConfig] = useState<WaGatewayConfig>({ token: '', url: '/api/fonnte/send', provider: 'fonnte', numberKey: '', customTemplate: '', shopName: 'Vrimae' });
   const [qrisString, setQrisString] = useState('');
   const [settleModal, setSettleModal] = useState<{ isOpen: boolean; tx: Transaction | null; sisa: number; paymentMethod: string }>({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai' });
   const [editModal, setEditModal] = useState<{ isOpen: boolean; tx: Transaction | null }>({ isOpen: false, tx: null });
@@ -47,26 +56,22 @@ const POList = () => {
         if (user.user_metadata.qris_string) {
           setQrisString(user.user_metadata.qris_string);
         }
-        const isSuperAdmin = user.email === 'bimdarmawa2@gmail.com' || user.email === 'vrimae23@gmail.com';
-        const defaultWaToken = isSuperAdmin ? 'SbmGAc1TxotP4TGuCGpS' : '';
-        setWaGatewayConfig({
-          token: user.user_metadata.wa_gateway_token || defaultWaToken,
-          url: (user.user_metadata?.wa_gateway_url === 'https://api.fonnte.com/send') ? '/api/fonnte/send' : (user.user_metadata?.wa_gateway_url || '/api/fonnte/send'),
-          provider: user.user_metadata.wa_gateway_provider || 'fonnte',
-          numberKey: user.user_metadata.wa_gateway_number_key || '',
-          customTemplate: user.user_metadata.wa_custom_template || '',
-          shopName: user.user_metadata.shop_name || 'Vrimae'
-        });
+        setWaGatewayConfig(normalizeWaConfig(user.user_metadata));
       }
     });
   }, []);
 
-  const sendWhatsAppSettle = (tx: Transaction, sisa: number, method: string) => {
-    if (!tx || !tx.customerPhone) return;
-    let phone = tx.customerPhone.replace(/\D/g, '');
-    if (phone.startsWith('0')) phone = '62' + phone.slice(1);
-    else if (phone.startsWith('8')) phone = '62' + phone;
-    
+  const sendWhatsAppSettle = (tx: Transaction, sisa: number, method: string, preOpenedTab?: Window | null) => {
+    if (!tx || !tx.customerPhone) {
+      closePendingWhatsAppTab(preOpenedTab);
+      return;
+    }
+    const phone = formatWhatsAppPhone(tx.customerPhone);
+    if (!phone) {
+      closePendingWhatsAppTab(preOpenedTab);
+      return;
+    }
+
     const formatCurrencyLocal = (num: number) => 'Rp ' + Math.round(num || 0).toLocaleString('id-ID');
     const itemDetails = (tx.description || '')
       .replace(/^(?:\[PO\|[^\]]*\]\s*)+/i, '')
@@ -74,10 +79,10 @@ const POList = () => {
       .replace(/\[WA:\s*[^\]]+\]/gi, '')
       .replace(/Pesanan:\s*.*?\s*-\s*/i, '')
       .trim();
-    
+
     const customerNameVal = tx.customerName || 'Member';
     const shopNameVal = waGatewayConfig.shopName || 'Vrimae';
-    
+
     let pelunasanText = '';
     if (sisa > 0) {
       pelunasanText = `\nTerima kasih juga atas pelunasan sebesar *${formatCurrencyLocal(sisa)}* menggunakan metode *${method}*.`;
@@ -85,49 +90,9 @@ const POList = () => {
 
     const message = `Halo Kak *${customerNameVal}*,\n\nKami menginformasikan bahwa pesanan Pre-Order Anda:\n▪️ ${itemDetails}\n\nTelah berhasil *Selesai / Diambil* di *${shopNameVal}*.${pelunasanText}\n\nTerima kasih banyak telah mempercayakan pesanan Anda kepada kami. Ditunggu kedatangannya kembali! 😊🙏`;
 
-    if (waGatewayConfig.token) {
-      if (waGatewayConfig.provider === 'watzap') {
-        fetch('https://api.watzap.id/v1/sendMessage', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            api_key: waGatewayConfig.token,
-            number_key: waGatewayConfig.numberKey,
-            phone_no: phone,
-            message: message
-          })
-        }).then(res => res.json()).then(data => {
-          if (data.status !== '200' && data.status !== 200) {
-            throw new Error(data.message || 'Gagal dari pihak Watzap');
-          }
-          showToast('success', 'Struk WA Terkirim!', `Notifikasi PO selesai dikirim ke pelanggan otomatis via Watzap.`);
-        }).catch((err) => {
-          console.warn('Watzap auto-send error:', err);
-          showToast('error', 'WA Gateway Gagal', 'Gagal kirim otomatis. Silakan gunakan tombol WhatsApp pada tabel.');
-        });
-      } else {
-        let endpoint = waGatewayConfig.url || '/api/fonnte/send';
-        if (endpoint === 'https://api.fonnte.com/send' || endpoint.includes('api.fonnte.com')) endpoint = '/api/fonnte/send';
-        const fonnteData = new FormData();
-        fonnteData.append('target', phone);
-        fonnteData.append('message', message);
-        fonnteData.append('countryCode', '62');
-
-        fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Authorization': waGatewayConfig.token },
-          body: fonnteData
-        }).then(res => res.json()).then(data => {
-          if (!data.status) {
-            showToast('error', 'WA Gateway Gagal', 'Token Fonnte tidak valid atau perangkat offline. Silakan kirim manual via tabel.');
-          } else {
-            showToast('success', 'Struk WA Terkirim!', `Notifikasi PO selesai dikirim ke pelanggan otomatis.`);
-          }
-        }).catch((err) => {
-          console.warn('Fonnte auto-send error:', err);
-          showToast('error', 'WA Gateway Gagal', 'Gagal kirim otomatis. Silakan gunakan tombol WhatsApp pada tabel.');
-        });
-      }
+    const opened = openWhatsAppWithMessage(phone, message, preOpenedTab);
+    if (opened) {
+      showToast('success', 'WhatsApp Terbuka!', 'Pesan pelunasan PO sudah terisi — tinggal klik Kirim.');
     }
   };
 
@@ -140,12 +105,14 @@ const POList = () => {
       setSettleModal({ isOpen: true, tx, sisa, paymentMethod: 'Tunai' });
     } else {
       if (confirm(`Tandai pesanan PO dari ${tx.customerName || 'Pelanggan'} selesai?`)) {
+        const waTab = openPendingWhatsAppTab(tx.customerPhone || '');
         try {
           await updateTransaction(tx.id, { poStatus: 'selesai' }, 'Admin', 'Menandai PO selesai');
           showToast('success', 'Berhasil', 'Pesanan PO ditandai selesai.');
-          sendWhatsAppSettle(tx, 0, '');
+          sendWhatsAppSettle(tx, 0, '', waTab);
           fetchPOs();
         } catch {
+          closePendingWhatsAppTab(waTab);
           showToast('error', 'Gagal', 'Tidak dapat mengupdate status PO.');
         }
       }
@@ -200,7 +167,7 @@ const POList = () => {
         }, 'Admin', 'Pengembalian kelebihan DP PO');
       }
 
-      const cleanPhone = (editData.customerPhone || '').replace(/\D/g, '').replace(/^(62|0)/, '');
+      const cleanPhone = extractCorePhone(editData.customerPhone || '');
       const waSuffix = cleanPhone ? ` [WA: ${cleanPhone}]` : '';
       // Jangan tambahkan prefix [PO|...] manual di sini karena updateTransaction -> encodeTransactionDescription sudah menyimpannya secara otomatis
       const formattedDesc = `[${editData.paymentMethod}] Pesanan: ${editData.customerName || 'Umum'} - ${cleanOrderText(editData.description)}${waSuffix}`;
@@ -237,6 +204,7 @@ const POList = () => {
   const confirmSettle = async () => {
     const { tx, sisa, paymentMethod } = settleModal;
     if (!tx) return;
+    const waTab = openPendingWhatsAppTab(tx.customerPhone || '');
     try {
       await updateTransaction(tx.id, { poStatus: 'selesai' }, 'Admin', 'Menandai PO selesai');
       
@@ -250,10 +218,11 @@ const POList = () => {
       }, 'Admin', 'Mencatat pelunasan PO');
 
       showToast('success', 'Berhasil', 'Pesanan PO dilunasi dan ditandai selesai.');
-      sendWhatsAppSettle(tx, sisa, paymentMethod);
+      sendWhatsAppSettle(tx, sisa, paymentMethod, waTab);
       setSettleModal({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai' });
       fetchPOs();
     } catch {
+      closePendingWhatsAppTab(waTab);
       showToast('error', 'Gagal', 'Tidak dapat mengupdate status PO.');
     }
   };
@@ -265,11 +234,10 @@ const POList = () => {
       return;
     }
     
-    let formattedPhone = phone.replace(/\D/g, '');
-    if (formattedPhone.startsWith('0')) {
-      formattedPhone = '62' + formattedPhone.substring(1);
-    } else if (formattedPhone.startsWith('8')) {
-      formattedPhone = '62' + formattedPhone;
+    const formattedPhone = formatWhatsAppPhone(phone);
+    if (!formattedPhone) {
+      showToast('error', 'Nomor WA Tidak Valid', 'Format nomor WhatsApp pelanggan tidak valid.');
+      return;
     }
 
     const itemDetails = cleanOrderText(tx.description);

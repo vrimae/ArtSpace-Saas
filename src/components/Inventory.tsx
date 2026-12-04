@@ -25,14 +25,21 @@ const Inventory = () => {
     name: '', category: 'Barang / Produk Utama', quantity: '', unit: 'pcs', unitPrice: '', date: format(new Date(), 'yyyy-MM-dd')
   });
 
-  const fetchData = async () => {
+  const fetchData = async (force = false) => {
     setLoading(true);
-    const data = await getInventory();
+    const data = await getInventory(force);
     setInventory(data);
     setLoading(false);
   };
 
-  useEffect(() => { fetchData(); }, []);
+  useEffect(() => {
+    fetchData();
+    const onInventoryUpdated = () => {
+      fetchData(true);
+    };
+    window.addEventListener('inventory_updated', onInventoryUpdated);
+    return () => window.removeEventListener('inventory_updated', onInventoryUpdated);
+  }, []);
 
   const openAddModal = () => {
     setEditingId(null);
