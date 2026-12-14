@@ -13,6 +13,7 @@ import {
   computeCategoryCounts,
   filterPosProducts,
   formatPosPriceBadge,
+  buildTransactionIdempotencyKey,
 } from '../utils/posHelpers';
 import { useToast } from './Toast';
 import { formatCurrencyInput } from '../utils/currencyInput';
@@ -84,6 +85,8 @@ const POS = () => {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const checkoutKeyRef = useRef<string | null>(null);
+  const submittedKeysRef = useRef<Set<string>>(new Set());
   const [cashierName, setCashierName] = useState('Kasir');
   const [cashReceived, setCashReceived] = useState('');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
@@ -133,10 +136,13 @@ const POS = () => {
       return;
     }
 
+    let cancelled = false;
     const timer = setTimeout(async () => {
+      if (cancelled) return;
       setCheckingMember(true);
       try {
         const user = await getUser();
+        if (cancelled) return;
         if (!user) {
           setMemberPurchaseCount(0);
           setCheckingMember(false);
@@ -148,20 +154,24 @@ const POS = () => {
           .eq('user_id', user.id)
           .like('description', `%[WA: ${corePhone}]%`)
           .not('description', 'ilike', '%[PO|pending%');
-        
+
+        if (cancelled) return;
         if (!error) {
           setMemberPurchaseCount(count || 0);
         } else {
           setMemberPurchaseCount(0);
         }
-      } catch (e) {
-        setMemberPurchaseCount(0);
+      } catch {
+        if (!cancelled) setMemberPurchaseCount(0);
       } finally {
-        setCheckingMember(false);
+        if (!cancelled) setCheckingMember(false);
       }
     }, 400);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [customerPhone]);
 
   const sendWhatsAppToMember = (tx: any, preOpenedTab?: Window | null) => {
@@ -514,6 +524,9 @@ const POS = () => {
   const confirmAddToCart = () => {
     if (!selectedProduct) return;
     const finalQty = Number(addOnQty) || 1;
+    if (!checkoutKeyRef.current) {
+      checkoutKeyRef.current = buildTransactionIdempotencyKey('POS');
+    }
     const cartKey = `${selectedProduct.id}_${selectedAddOns.map(a => a.id).join('_')}_${selectedExtras.map(e => `${e.inventoryId}-${e.quantity}`).join('_')}_${productNote}_${Date.now()}`;
     setCart(prev => [...prev, { cartKey, product: selectedProduct, quantity: finalQty, addOns: selectedAddOns, extras: selectedExtras, note: productNote }]);
     setSelectedProduct(null);
@@ -546,6 +559,7 @@ const POS = () => {
   const calculateTotal = () => cart.reduce((sum, item) => sum + itemTotalPrice(item), 0);
 
   const resetOrderState = () => {
+    checkoutKeyRef.current = null;
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
@@ -561,6 +575,12 @@ const POS = () => {
 
   const processTransaction = async () => {
     if (submittingRef.current || cart.length === 0) return;
+    const idempotencyKey = checkoutKeyRef.current || buildTransactionIdempotencyKey('POS');
+    checkoutKeyRef.current = idempotencyKey;
+    if (submittedKeysRef.current.has(idempotencyKey)) {
+      showToast('info', 'Sudah Diproses', 'Transaksi ini sudah tercatat sebelumnya.');
+      return;
+    }
     submittingRef.current = true;
     setIsSubmitting(true);
     // Open WhatsApp target tab synchronously inside click gesture so async awaits won't get popup-blocked
@@ -606,6 +626,7 @@ const POS = () => {
         poTotalAmount: orderType === 'po' ? totalAmount : undefined,
         poDpAmount: orderType === 'po' ? finalDpAmount : undefined
       });
+      submittedKeysRef.current.add(idempotencyKey);
       
       const txId = txResult?.[0]?.id || `TRX-${Date.now()}`;
       
