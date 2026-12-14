@@ -8,6 +8,12 @@ import Receipt from './Receipt';
 import type { Product, ProductCategory, ExtraItem } from '../types';
 import { getProducts, addProduct, deleteProduct, addTransaction, updateProduct, getCategories, deductInventory, getInventory, getAddOns, saveAddOns, checkIsActiveSubscription, getUser } from '../utils/storage';
 import { generateDynamicQRIS } from '../utils/qris';
+import {
+  parseMenuPrice,
+  computeCategoryCounts,
+  filterPosProducts,
+  formatPosPriceBadge,
+} from '../utils/posHelpers';
 import { useToast } from './Toast';
 import { formatCurrencyInput } from '../utils/currencyInput';
 import {
@@ -50,6 +56,12 @@ const POS = () => {
   const [menuTab, setMenuTab] = useState<'menu' | 'addon'>('menu');
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearchQuery(searchQuery), 150);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [orderType, setOrderType] = useState<'langsung' | 'po'>('langsung');
@@ -744,10 +756,10 @@ const POS = () => {
 
   const handleAddMenu = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newMenu.name || !newMenu.price || isSubmitting) return;
-    const parsedPrice = parseFloat(newMenu.price);
-    if (isNaN(parsedPrice) || parsedPrice <= 0) {
-      showToast('error', 'Harga Tidak Valid', 'Harga produk harus lebih dari Rp 0 sebelum ditampilkan di Kasir.');
+    if (!newMenu.name.trim() || newMenu.price === '' || isSubmitting) return;
+    const parsedPrice = parseMenuPrice(newMenu.price);
+    if (parsedPrice === null) {
+      showToast('error', 'Harga Tidak Valid', 'Harga produk harus berupa angka >= Rp 0.');
       return;
     }
     setIsSubmitting(true);
@@ -882,37 +894,15 @@ const POS = () => {
     boxShadow: 'none',
   });
 
-  const zeroPriceProducts = useMemo(() => products.filter(p => !(Number(p.price) > 0)), [products]);
+  const categoryCounts = useMemo(
+    () => computeCategoryCounts(products, categories),
+    [products, categories]
+  );
 
-  const categoryCounts = useMemo(() => {
-    const validProducts = products.filter(p => Number(p.price) > 0);
-    const counts: Record<string, number> = { all: validProducts.length, other: 0 };
-    categories.forEach(cat => { counts[cat] = 0; });
-    validProducts.forEach(p => {
-      if (!p.category || !categories.includes(p.category)) {
-        counts.other = (counts.other || 0) + 1;
-      } else {
-        counts[p.category] = (counts[p.category] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [products, categories]);
-
-  const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return products.filter(p => {
-      if (!(Number(p.price) > 0)) return false;
-      if (categoryFilter !== 'all') {
-        if (categoryFilter === 'other') {
-          if (p.category && categories.includes(p.category)) return false;
-        } else {
-          if (p.category !== categoryFilter) return false;
-        }
-      }
-      if (q && !p.name.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [products, categories, categoryFilter, searchQuery]);
+  const filteredProducts = useMemo(
+    () => filterPosProducts(products, categories, categoryFilter, debouncedSearchQuery),
+    [products, categories, categoryFilter, debouncedSearchQuery]
+  );
 
   return (
     <div className="pos-page-container">
@@ -935,13 +925,6 @@ const POS = () => {
             <div style={{ fontWeight: 700 }}>Trial atau Masa Aktif Anda Telah Berakhir</div>
             <div style={{ fontSize: '0.85rem', opacity: 0.9 }}>Kasir dalam mode hanya-lihat. Anda tidak dapat memproses penjualan atau menambah menu baru sampai langganan diaktifkan kembali. Data Anda tetap aman.</div>
           </div>
-        </div>
-      )}
-
-      {isAdmin && zeroPriceProducts.length > 0 && (
-        <div style={{ background: 'var(--color-warning-bg)', color: 'var(--color-warning)', padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-warning)', marginBottom: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', fontSize: '0.85rem' }}>
-          <span><strong>{zeroPriceProducts.length} produk</strong> disembunyikan dari grid Kasir karena harga masih Rp 0 ({zeroPriceProducts.map(p => p.name).join(', ')}).</span>
-          <button className="btn btn-outline" style={{ minHeight: '34px', padding: '0.3rem 0.75rem', fontSize: '0.78rem' }} onClick={() => { setIsMenuModalOpen(true); setMenuTab('menu'); }}>Atur Harga</button>
         </div>
       )}
 
@@ -1183,13 +1166,36 @@ const POS = () => {
                   {product.name || 'Menu Tanpa Nama'}
                 </div>
                 {/* Harga */}
-                <div style={{
-                  fontSize: '0.95rem',
-                  fontWeight: 800,
-                  color: 'var(--color-primary)',
-                }}>
-                  {formatCurrency(product.price)}
-                </div>
+                {(() => {
+                  const badge = formatPosPriceBadge(product.price, formatCurrency);
+                  return (
+                    <div style={{
+                      fontSize: '0.95rem',
+                      fontWeight: 800,
+                      color: 'var(--color-primary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.35rem',
+                      flexWrap: 'wrap',
+                    }}>
+                      <span>{badge.label}</span>
+                      {badge.isCustom && (
+                        <span style={{
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          padding: '1px 7px',
+                          borderRadius: '999px',
+                          background: 'rgba(37,99,235,0.12)',
+                          color: 'var(--color-primary)',
+                          border: '1px solid rgba(37,99,235,0.24)',
+                        }}>
+                          Custom
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* Tombol */}
                 <div style={{
                   marginTop: '0.3rem',
@@ -1723,7 +1729,7 @@ const POS = () => {
                     </div>
                     <div className="form-group">
                       <label className="form-label">Harga (Rp)</label>
-                      <input type="text" inputMode="numeric" pattern="[0-9\.]*" className="form-input" value={newMenu.price ? formatCurrencyInput(newMenu.price) : ''} onChange={e => setNewMenu({ ...newMenu, price: e.target.value.replace(/[^0-9]/g, '') })} required placeholder="10.000" />
+                      <input type="text" inputMode="numeric" pattern="[0-9\.]*" className="form-input" value={newMenu.price !== '' ? formatCurrencyInput(newMenu.price) : ''} onChange={e => setNewMenu({ ...newMenu, price: e.target.value.replace(/[^0-9]/g, '') })} required placeholder="0 atau 10.000" />
                     </div>
                     <div className="form-group">
                       <label className="form-label flex items-center gap-1"><Tag size={14} /> Kategori</label>
@@ -1944,7 +1950,9 @@ const POS = () => {
                                     <img src={p.image || '/default-item.svg'} draggable={false} alt={p.name} onError={(e) => { if (!e.currentTarget.src.endsWith('/default-item.svg')) e.currentTarget.src = '/default-item.svg'; }} style={{ width: 30, height: 30, borderRadius: 'var(--radius-sm)', objectFit: 'cover', flexShrink: 0 }} />
                                     <div style={{ minWidth: 0 }}>
                                       <div style={{ fontWeight: 600, fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</div>
-                                      <div style={{ color: 'var(--color-primary)', fontSize: '0.75rem', fontWeight: 700 }}>{formatCurrency(p.price)}</div>
+                                      <div style={{ color: 'var(--color-primary)', fontSize: '0.75rem', fontWeight: 700 }}>
+                                        {Number(p.price) === 0 ? `${formatCurrency(0)} • Custom` : formatCurrency(p.price)}
+                                      </div>
                                     </div>
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
