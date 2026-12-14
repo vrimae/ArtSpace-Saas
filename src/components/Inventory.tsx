@@ -7,6 +7,7 @@ import { Plus, Download, Pencil, Trash2, Calendar, X } from 'lucide-react';
 import { useToast } from './Toast';
 import { safeFormatDate } from '../utils/format';
 import { formatCurrencyInput } from '../utils/currencyInput';
+import { parseValidNumber } from '../utils/errorHelpers';
 
 const Inventory = () => {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
@@ -61,33 +62,49 @@ const Inventory = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
+    const qty = parseValidNumber(formData.quantity, 0);
+    const price = parseValidNumber(formData.unitPrice, 0);
+    if (!formData.name.trim()) {
+      showToast('error', 'Nama Kosong', 'Nama barang harus diisi.');
+      return;
+    }
+    if (qty === null) {
+      showToast('error', 'Jumlah Tidak Valid', 'Masukkan jumlah stok berupa angka valid (0 atau lebih).');
+      return;
+    }
+    if (price === null) {
+      showToast('error', 'Harga Tidak Valid', 'Masukkan harga satuan berupa angka valid (0 atau lebih).');
+      return;
+    }
+    const finalUnit = (formData.unit === 'custom' ? customUnit : formData.unit).trim() || 'pcs';
     setIsSubmitting(true);
     try {
-    const qty = parseInt(formData.quantity);
-    const price = parseFloat(formData.unitPrice);
-    const finalUnit = formData.unit === 'custom' ? customUnit : formData.unit;
-
-    if (editingId) {
-      await updateInventory(editingId, {
-        name: formData.name, category: formData.category, quantity: qty, unit: finalUnit, unitPrice: price, totalPrice: qty * price, date: formData.date
-      });
-      showToast('success', 'Barang Diperbarui', 'Perubahan berhasil disimpan');
-    } else {
-      await addInventory({
-        name: formData.name, category: formData.category, quantity: qty, unit: finalUnit, unitPrice: price, totalPrice: qty * price, date: formData.date
-      });
-      await addTransaction({
-        type: 'expense',
-        amount: qty * price,
-        category: 'Supply',
-        description: `Stok: ${qty}x ${formData.name}`,
-        date: formData.date
-      });
-      showToast('success', 'Barang Ditambahkan', 'Berhasil disimpan & tercatat di Keuangan');
-    }
-    setIsModalOpen(false);
-    setEditingId(null);
-    fetchData();
+      if (editingId) {
+        await updateInventory(editingId, {
+          name: formData.name.trim(), category: formData.category, quantity: qty, unit: finalUnit, unitPrice: price, totalPrice: qty * price, date: formData.date
+        });
+        showToast('success', 'Barang Diperbarui', 'Perubahan berhasil disimpan');
+      } else {
+        await addInventory({
+          name: formData.name.trim(), category: formData.category, quantity: qty, unit: finalUnit, unitPrice: price, totalPrice: qty * price, date: formData.date
+        });
+        if (qty * price > 0) {
+          await addTransaction({
+            type: 'expense',
+            amount: qty * price,
+            category: 'Supply',
+            description: `Stok: ${qty}x ${formData.name.trim()}`,
+            date: formData.date
+          });
+        }
+        showToast('success', 'Barang Ditambahkan', 'Berhasil disimpan & tercatat di Keuangan');
+      }
+      setIsModalOpen(false);
+      setEditingId(null);
+      fetchData(true);
+    } catch (err: any) {
+      console.error('Inventory handleSave error:', err);
+      showToast('error', 'Gagal Menyimpan Inventori', err?.message || 'Terjadi kesalahan saat menyimpan data inventori.');
     } finally {
       setIsSubmitting(false);
     }
@@ -100,7 +117,10 @@ const Inventory = () => {
       await deleteInventory(id);
       setDeleteConfirmId(null);
       showToast('success', 'Barang Dihapus', 'Data telah dihapus');
-      fetchData();
+      fetchData(true);
+    } catch (err: any) {
+      console.error('Inventory handleDelete error:', err);
+      showToast('error', 'Gagal Menghapus', err?.message || 'Tidak dapat menghapus data inventori.');
     } finally {
       setIsDeleting(false);
     }

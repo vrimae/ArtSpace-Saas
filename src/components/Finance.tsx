@@ -7,6 +7,7 @@ import { Plus, Download, Pencil, Trash2, Calendar, X } from 'lucide-react';
 import { useToast } from './Toast';
 import { formatCurrencyInput } from '../utils/currencyInput';
 import { safeFormatDate } from '../utils/format';
+import { parseValidNumber } from '../utils/errorHelpers';
 
 const Finance = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -102,13 +103,19 @@ const Finance = () => {
       actionReason = reason;
     }
 
+    const parsedAmount = parseValidNumber(formData.amount, 0.01);
+    if (parsedAmount === null) {
+      showToast('error', 'Nominal Tidak Valid', 'Masukkan nominal transaksi berupa angka lebih dari 0.');
+      return;
+    }
+
     setIsSubmitting(true);
     const finalDesc = formData.paymentMethod ? `[${formData.paymentMethod}] ${formData.description.trim()}` : formData.description.trim();
     try {
       if (editingId) {
         await updateTransaction(editingId, { 
           type: formData.type as 'income' | 'expense', 
-          amount: parseFloat(formData.amount), 
+          amount: parsedAmount, 
           category: formData.category, 
           description: finalDesc, 
           date: formData.date 
@@ -117,7 +124,7 @@ const Finance = () => {
       } else {
         await addTransaction({
           type: formData.type as 'income' | 'expense',
-          amount: parseFloat(formData.amount),
+          amount: parsedAmount,
           category: formData.category,
           description: finalDesc,
           date: formData.date
@@ -125,9 +132,12 @@ const Finance = () => {
         showToast('success', 'Transaksi Tersimpan', 'Transaksi berhasil dicatat');
       }
     
-    setIsModalOpen(false);
-    setEditingId(null);
-    fetchData();
+      setIsModalOpen(false);
+      setEditingId(null);
+      fetchData();
+    } catch (err: any) {
+      console.error('Finance handleSave error:', err);
+      showToast('error', 'Gagal Menyimpan Transaksi', err?.message || 'Terjadi kesalahan saat menyimpan transaksi.');
     } finally {
       setIsSubmitting(false);
     }
@@ -146,6 +156,9 @@ const Finance = () => {
       setDeleteConfirmId(null);
       showToast('success', 'Transaksi Dihapus', 'Data telah dihapus');
       fetchData();
+    } catch (err: any) {
+      console.error('Finance handleDelete error:', err);
+      showToast('error', 'Gagal Menghapus', err?.message || 'Tidak dapat menghapus transaksi.');
     } finally {
       setIsDeleting(false);
     }

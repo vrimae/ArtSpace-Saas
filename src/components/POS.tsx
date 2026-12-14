@@ -402,35 +402,43 @@ const POS = () => {
     setActionReason({ name: '', reason: '' });
   };
 
-  const handleSaveAddon = (e: FormEvent) => {
+  const handleSaveAddon = async (e: FormEvent) => {
     e.preventDefault();
-    if (!addonForm.name || !addonForm.price) return;
-    
+    const parsedAddonPrice = parseFloat(String(addonForm.price).replace(',', '.'));
+    if (!addonForm.name.trim() || !Number.isFinite(parsedAddonPrice) || parsedAddonPrice < 0) {
+      showToast('error', 'Input Tidak Valid', 'Masukkan nama dan harga add-on yang valid.');
+      return;
+    }
+
     let updated: AddOn[];
     if (editingAddonId) {
-      updated = addOns.map(a => a.id === editingAddonId ? { ...a, name: addonForm.name, price: parseFloat(addonForm.price) } : a);
-      showToast('success', 'Add-on Diperbarui', `"${addonForm.name}" berhasil disimpan`);
-      saveAddOns(updated, "Admin", "Update Add-on");
+      updated = addOns.map(a => a.id === editingAddonId ? { ...a, name: addonForm.name.trim(), price: parsedAddonPrice } : a);
     } else {
-      const newAddon: AddOn = { id: `addon-${Date.now()}`, name: addonForm.name, price: parseFloat(addonForm.price) };
+      const newAddon: AddOn = { id: `addon-${Date.now()}`, name: addonForm.name.trim(), price: parsedAddonPrice };
       updated = [...addOns, newAddon];
-      showToast('success', 'Add-on Ditambahkan', `"${addonForm.name}" tersedia di etalase`);
-      saveAddOns(updated, "Admin", "Tambah Add-on");
     }
-    setAddOns(updated);
-    setEditingAddonId(null);
-    setAddonForm({ name: '', price: '' });
+    try {
+      await saveAddOns(updated, "Admin", editingAddonId ? "Update Add-on" : "Tambah Add-on");
+      setAddOns(updated);
+      showToast('success', editingAddonId ? 'Add-on Diperbarui' : 'Add-on Ditambahkan', `"${addonForm.name.trim()}" berhasil disimpan`);
+      setEditingAddonId(null);
+      setAddonForm({ name: '', price: '' });
+    } catch (err: any) {
+      showToast('error', 'Gagal Menyimpan Add-on', err?.message || 'Terjadi kesalahan saat menyimpan add-on.');
+    }
   };
 
-  const handleDeleteAddon = (id: string | null) => {
+  const handleDeleteAddon = async (id: string | null) => {
     if (!id || isDeleting) return;
     setIsDeleting(true);
     try {
       const updated = addOns.filter(a => a.id !== id);
+      await saveAddOns(updated, "Admin", "Hapus Add-on");
       setAddOns(updated);
-      saveAddOns(updated, "Admin", "Hapus Add-on");
       setDeleteAddonId(null);
       showToast('success', 'Add-on Dihapus', 'Data telah dihapus');
+    } catch (err: any) {
+      showToast('error', 'Gagal Menghapus Add-on', err?.message || 'Tidak dapat menghapus add-on.');
     } finally {
       setIsDeleting(false);
     }
@@ -571,7 +579,7 @@ const POS = () => {
         ? (orderType === 'po' ? memberPurchaseCount : (memberPurchaseCount + 1)) 
         : (orderType === 'po' ? 0 : 1);
 
-      const finalDpAmount = orderType === 'po' && poDpAmount ? Number(poDpAmount.replace(/\D/g, '')) : totalAmount;
+      const finalDpAmount = orderType === 'po' ? (parsedDp > 0 ? parsedDp : totalAmount) : totalAmount;
 
       const txResult = await addTransaction({
         type: 'income' as const,
@@ -609,9 +617,14 @@ const POS = () => {
         poDpAmount: orderType === 'po' ? finalDpAmount : undefined
       };
 
-      // Deduct stock immediately and refresh inventory before finalizing
-      await deductInventory(finishedTx.items);
-      await fetchInventoryAndRecipes();
+      // Deduct stock after sale commits; isolate errors so a committed sale never stays in cart for duplicate retry
+      try {
+        await deductInventory(finishedTx.items);
+        await fetchInventoryAndRecipes();
+      } catch (invErr: any) {
+        console.error('Post-sale inventory deduction failed:', invErr);
+        showToast('error', 'Peringatan Stok', invErr?.message || 'Transaksi tersimpan, tetapi pengurangan stok gagal disinkronkan.');
+      }
 
       setLastTransaction(finishedTx);
       resetOrderState();
@@ -768,6 +781,9 @@ const POS = () => {
       setSelectedRecipeQty('1');
       setIsMenuModalOpen(false);
       await fetchProducts();
+    } catch (err: any) {
+      console.error('handleAddMenu error:', err);
+      showToast('error', 'Gagal Menyimpan Menu', err?.message || 'Terjadi kesalahan saat menyimpan menu.');
     } finally {
       setIsSubmitting(false);
     }
@@ -836,9 +852,12 @@ const POS = () => {
     try {
       await deleteProduct(id, "Admin", "Hapus Menu");
       setCart(prev => prev.filter(item => item.product.id !== id));
-      fetchProducts();
+      await fetchProducts();
       setDeleteMenuConfirm(null);
       showToast('success', 'Menu Dihapus', `"${name}" telah dihapus`);
+    } catch (err: any) {
+      console.error('handleDeleteMenu error:', err);
+      showToast('error', 'Gagal Menghapus Menu', err?.message || 'Tidak dapat menghapus menu.');
     } finally {
       setIsDeleting(false);
     }

@@ -2,18 +2,11 @@ import type { Transaction, InventoryItem, Product, ExtraItem, ActivityLog } from
 import { supabase } from '../lib/supabase';
 import { compressImage } from './cropImage';
 import { calculateInventoryDeductions } from './inventoryDeduction';
+import { isSessionAuthError } from './errorHelpers';
 
 const handleApiError = (context: string, error: any) => {
   console.error(`${context}`, error);
-  if (
-    error &&
-    (error.code === 'PGRST301' ||
-      error.code === '42501' ||
-      error.message?.toLowerCase().includes('jwt') ||
-      error.message?.toLowerCase().includes('banned') ||
-      error.message?.toLowerCase().includes('security') ||
-      error.message?.toLowerCase().includes('invalid'))
-  ) {
+  if (isSessionAuthError(error)) {
     window.dispatchEvent(new CustomEvent('auth_expired_error', { detail: error.message }));
   }
 };
@@ -92,18 +85,39 @@ export const getUser = async (forceRefresh = false) => {
   }
   if (!forceRefresh && userPromise) return userPromise;
 
-  userPromise = supabase.auth
-    .getUser()
-    .then(({ data: { user } }) => {
-      cachedUser = user;
-      lastUserCacheTime = Date.now();
-      userPromise = null;
-      return user;
-    })
-    .catch(() => {
-      userPromise = null;
+  userPromise = (async () => {
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (!error && data?.user) {
+        cachedUser = data.user;
+        lastUserCacheTime = Date.now();
+        return data.user;
+      }
+      // Fallback to active local session before treating momentary auth network blips as logged out
+      const { data: sessionData } = await supabase.auth.getSession();
+      const sessionUser = sessionData?.session?.user || null;
+      if (sessionUser) {
+        cachedUser = sessionUser;
+        lastUserCacheTime = Date.now();
+        return sessionUser;
+      }
       return cachedUser || null;
-    });
+    } catch {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session?.user) {
+          cachedUser = sessionData.session.user;
+          lastUserCacheTime = Date.now();
+          return sessionData.session.user;
+        }
+      } catch {
+        // ignore fallback session read failure
+      }
+      return cachedUser || null;
+    } finally {
+      userPromise = null;
+    }
+  })();
   return userPromise;
 };
 
@@ -183,15 +197,19 @@ export const checkIsActiveSubscription = async (): Promise<boolean> => {
 
 // ================= ACTIVITY LOGS =================
 export const logActivity = async (action: string, description: string, actorName?: string, reason?: string) => {
-  const payload: any = { action, description };
-  if (actorName) payload.actor_name = actorName;
-  if (reason) payload.reason = reason;
-  const user = await getUser();
-  if (user) {
-    payload.user_id = user.id;
+  try {
+    const payload: any = { action, description };
+    if (actorName) payload.actor_name = actorName;
+    if (reason) payload.reason = reason;
+    const user = await getUser();
+    if (user) {
+      payload.user_id = user.id;
+    }
+    const { error } = await supabase.from('activity_logs').insert([payload]);
+    if (error) console.error('Failed to log activity:', error);
+  } catch (err) {
+    console.warn('Activity log skipped:', err);
   }
-  const { error } = await supabase.from('activity_logs').insert([payload]);
-  if (error) console.error('Failed to log activity:', error);
 };
 
 export const getActivityLogs = async (limitCount = 50, offset = 0): Promise<ActivityLog[]> => {
@@ -418,7 +436,7 @@ export const addTransaction = async (t: Omit<Transaction, 'id'> & { id?: string 
 export const updateTransaction = async (id: string, t: Partial<Transaction>, actorName?: string, reason?: string) => {
   const user = await checkActiveUser();
   if (!user) return;
-  const { data: tx } = await supabase.from('transactions').select('category, description').eq('id', id).single();
+  const { data: tx } = await supabase.from('transactions').select('category, description').eq('id', id).maybeSingle();
 
   const payload: any = {};
   if (t.type !== undefined) payload.type = t.type;
@@ -464,7 +482,7 @@ export const updateTransaction = async (id: string, t: Partial<Transaction>, act
 export const deleteTransaction = async (id: string, actorName?: string, reason?: string) => {
   const user = await checkActiveUser();
   if (!user) return;
-  const { data: tx } = await supabase.from('transactions').select('category, description').eq('id', id).single();
+  const { data: tx } = await supabase.from('transactions').select('category, description').eq('id', id).maybeSingle();
   const { error } = await supabase.from('transactions').delete().eq('id', id);
   if (error) {
     handleApiError('', error);
@@ -573,7 +591,7 @@ export const updateInventory = async (id: string, item: Partial<InventoryItem>, 
   if (item.totalPrice !== undefined) payload.total_price = item.totalPrice;
   if (item.date !== undefined) payload.date = item.date;
 
-  const { data: inv } = await supabase.from('inventory').select('name').eq('id', id).single();
+  const { data: inv } = await supabase.from('inventory').select('name').eq('id', id).maybeSingle();
   const { error } = await supabase.from('inventory').update(payload).eq('id', id);
   if (error) {
     handleApiError('', error);
@@ -589,7 +607,7 @@ export const updateInventory = async (id: string, item: Partial<InventoryItem>, 
 export const deleteInventory = async (id: string, actorName?: string, reason?: string) => {
   const user = await checkActiveUser();
   if (!user) return;
-  const { data: inv } = await supabase.from('inventory').select('name').eq('id', id).single();
+  const { data: inv } = await supabase.from('inventory').select('name').eq('id', id).maybeSingle();
   const { error } = await supabase.from('inventory').delete().eq('id', id);
   if (error) {
     handleApiError('', error);
@@ -735,8 +753,15 @@ export const addProduct = async (p: Omit<Product, 'id'>, actorName?: string, rea
 
   if (newId && p.recipes && p.recipes.length > 0) {
     const currentRecipes = { ...(user.user_metadata?.product_recipes || {}) };
-    currentRecipes[newId] = p.recipes;
-    await supabase.auth.updateUser({ data: { product_recipes: currentRecipes } });
+    currentRecipes[newId] = p.recipes.map((r) => ({
+      inventoryId: r.inventoryId,
+      quantity: Number(r.quantity) || 0,
+    }));
+    const { error: recipeErr } = await supabase.auth.updateUser({ data: { product_recipes: currentRecipes } });
+    if (recipeErr) {
+      handleApiError('Gagal menyimpan resep menu', recipeErr);
+      return { error: recipeErr };
+    }
     invalidateUserCache();
   }
 
@@ -747,7 +772,7 @@ export const addProduct = async (p: Omit<Product, 'id'>, actorName?: string, rea
 export const deleteProduct = async (id: string, actorName?: string, reason?: string) => {
   const user = await checkActiveUser();
   if (!user) return;
-  const { data: prod } = await supabase.from('products').select('name').eq('id', id).single();
+  const { data: prod } = await supabase.from('products').select('name').eq('id', id).maybeSingle();
   const { error } = await supabase.from('products').delete().eq('id', id);
   if (error) {
     handleApiError('', error);
@@ -773,7 +798,7 @@ export const updateProduct = async (id: string, p: Partial<Product>, actorName?:
   if (p.price !== undefined) payload.price = p.price;
   if (p.image !== undefined) payload.image = p.image;
   if (p.category !== undefined) payload.category = p.category;
-  const { data: prod } = await supabase.from('products').select('name').eq('id', id).single();
+  const { data: prod } = await supabase.from('products').select('name').eq('id', id).maybeSingle();
   const { error } = await supabase.from('products').update(payload).eq('id', id);
   if (error) {
     handleApiError('', error);
@@ -783,8 +808,19 @@ export const updateProduct = async (id: string, p: Partial<Product>, actorName?:
 
   if (p.recipes !== undefined) {
     const currentRecipes = { ...(user.user_metadata?.product_recipes || {}) };
-    currentRecipes[id] = p.recipes;
-    await supabase.auth.updateUser({ data: { product_recipes: currentRecipes } });
+    if (p.recipes.length > 0) {
+      currentRecipes[id] = p.recipes.map((r) => ({
+        inventoryId: r.inventoryId,
+        quantity: Number(r.quantity) || 0,
+      }));
+    } else {
+      delete currentRecipes[id];
+    }
+    const { error: recipeErr } = await supabase.auth.updateUser({ data: { product_recipes: currentRecipes } });
+    if (recipeErr) {
+      handleApiError('Gagal memperbarui resep menu', recipeErr);
+      throw recipeErr;
+    }
     invalidateUserCache();
   }
 
@@ -889,7 +925,7 @@ export const deductInventory = async (cartItems: { quantity: number; extras?: Ex
   const deductions = calculateInventoryDeductions(cartItems, currentInventory, recipesMap);
   if (deductions.length === 0) return [];
 
-  await Promise.all(
+  const results = await Promise.all(
     deductions.map((d) =>
       supabase
         .from('inventory')
@@ -898,6 +934,12 @@ export const deductInventory = async (cartItems: { quantity: number; extras?: Ex
         .eq('user_id', user.id)
     )
   );
+
+  const failedUpdate = results.find((r) => r.error);
+  if (failedUpdate?.error) {
+    handleApiError('Gagal memperbarui stok inventori', failedUpdate.error);
+    throw failedUpdate.error;
+  }
 
   invalidateInventoryCache();
   if (typeof window !== 'undefined') {
