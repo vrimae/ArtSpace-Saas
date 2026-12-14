@@ -29,3 +29,15 @@ export function parseValidNumber(raw: string | number, minValue = 0): number | n
   if (!Number.isFinite(num) || num < minValue) return null;
   return num;
 }
+
+/**
+ * Mengambil pesan error yang ramah pengguna dari object unknown.
+ */
+export function getErrorMessage(error: unknown, fallback = 'Terjadi kesalahan.'): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const msg = (error as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg;
+  }
+  return fallback;
+}

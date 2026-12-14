@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { TrendingUp, TrendingDown, Package, Wallet } from 'lucide-react';
 import { getTransactions, getInventory, getFinancialSummary } from '../utils/storage';
 import type { Transaction, InventoryItem } from '../types';
-import { safeFormatDate } from '../utils/format';
+import { formatCurrency, safeFormatDate } from '../utils/format';
 
 const Dashboard = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -46,10 +46,6 @@ const Dashboard = () => {
   const monthIncome = financialSummary.month_income;
   const todayIncome = financialSummary.today_income;
   const lowStockItems = inventory.filter(i => i.quantity < 10).length;
-
-  const formatCurrency = (amount: number) => {
-    return 'Rp ' + amount.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  };
 
   if (loading) {
     return <div className="loading-spinner" />;
@@ -114,8 +110,8 @@ const Dashboard = () => {
           <div className="table-container" style={{ maxHeight: '300px', overflowY: 'auto', overflowX: 'auto' }}>
             <table className="dashboard-compact-table">
               <tbody>
-                {transactions.slice(0, 5).map(t => (
-                  <tr key={t?.id || Math.random()}>
+                {transactions.slice(0, 5).map((t, idx) => (
+                  <tr key={t?.id || `tx-${idx}`}>
                     <td className="text-sm text-secondary" style={{ whiteSpace: 'nowrap' }}>{safeFormatDate(t?.date, 'dd MMM')}</td>
                     <td className="text-sm" style={{ maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(t?.description || '-')}</td>
                     <td className={`font-bold text-right text-sm ${t?.type === 'income' ? 'text-income' : 'text-expense'}`} style={{ whiteSpace: 'nowrap' }}>

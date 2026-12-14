@@ -6,8 +6,8 @@ import { format } from 'date-fns';
 import { Plus, Download, Pencil, Trash2, Calendar, X } from 'lucide-react';
 import { useToast } from './Toast';
 import { formatCurrencyInput } from '../utils/currencyInput';
-import { safeFormatDate } from '../utils/format';
-import { parseValidNumber } from '../utils/errorHelpers';
+import { formatCurrency, safeFormatDate } from '../utils/format';
+import { getErrorMessage, parseValidNumber } from '../utils/errorHelpers';
 
 const Finance = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -53,9 +53,19 @@ const Finance = () => {
     if (!append) setLoading(false);
   };
 
-  useEffect(() => { 
-    fetchData(0, false); 
-    setPage(0);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([getTransactions(PAGE_SIZE, 0), getProducts()]).then(([txData, prodData]) => {
+      if (cancelled) return;
+      setTransactions(txData);
+      setProducts(prodData);
+      setHasMore(txData.length === PAGE_SIZE);
+      setPage(0);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadMore = () => {
@@ -73,7 +83,7 @@ const Finance = () => {
   const openEditModal = (t: Transaction) => {
     setEditingId(t.id);
     let dateStr = t?.date || '';
-    try { dateStr = safeFormatDate(t.date, 'yyyy-MM-dd'); } catch(e) { /* ignore */ }
+    try { dateStr = safeFormatDate(t.date, 'yyyy-MM-dd'); } catch { /* ignore */ }
     
     let currentDesc = String(t?.description || '');
     let currentMethod = 'Tunai';
@@ -135,9 +145,9 @@ const Finance = () => {
       setIsModalOpen(false);
       setEditingId(null);
       fetchData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Finance handleSave error:', err);
-      showToast('error', 'Gagal Menyimpan Transaksi', err?.message || 'Terjadi kesalahan saat menyimpan transaksi.');
+      showToast('error', 'Gagal Menyimpan Transaksi', getErrorMessage(err, 'Terjadi kesalahan saat menyimpan transaksi.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -156,9 +166,9 @@ const Finance = () => {
       setDeleteConfirmId(null);
       showToast('success', 'Transaksi Dihapus', 'Data telah dihapus');
       fetchData();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Finance handleDelete error:', err);
-      showToast('error', 'Gagal Menghapus', err?.message || 'Tidak dapat menghapus transaksi.');
+      showToast('error', 'Gagal Menghapus', getErrorMessage(err, 'Tidak dapat menghapus transaksi.'));
     } finally {
       setIsDeleting(false);
     }
@@ -178,6 +188,17 @@ const Finance = () => {
     }
     return true;
   }), [transactions, filterMode, selectedDate, selectedMonth]);
+
+  const productCategoryMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      const key = (p?.name || '').trim().toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, p.category || 'Umum');
+      }
+    }
+    return map;
+  }, [products]);
 
   const parseTransactionData = (t: Transaction) => {
     let namaPembeli = '-';
@@ -209,12 +230,20 @@ const Finance = () => {
     }
 
     const categoriesFound = new Set<string>();
-    products.forEach(p => {
-      if (p?.name && detailMenu.includes(p.name)) {
-        const cat = p.category || 'Umum';
-        categoriesFound.add(cat);
-      }
-    });
+    const tokenRegex = /(?:^|,\s*)(.*?)\s*\(\d+x\)/g;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = tokenRegex.exec(detailMenu)) !== null) {
+      const cleanedName = tokenMatch[1]
+        .replace(/\s*\(\+[^)]+\)/g, '')
+        .replace(/\s*\(\?[^)]+\)/g, '')
+        .replace(/\s*\(✦[^)]+\)/g, '')
+        .replace(/\s*\[Catatan:[^\]]+\]/g, '')
+        .replace(/\s*\[WA:\s*[^\]]+\]/gi, '')
+        .trim()
+        .toLowerCase();
+      const cat = productCategoryMap.get(cleanedName);
+      if (cat) categoriesFound.add(cat);
+    }
     if (categoriesFound.size > 0) {
       kategoriMenu = Array.from(categoriesFound).join(', ');
     }
@@ -266,12 +295,6 @@ const Finance = () => {
     setExportConfirm(null);
   };
 
-  const formatCurrency = (amount: any) => {
-    const val = Number(amount);
-    if (isNaN(val)) return 'Rp 0';
-    return 'Rp ' + val.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  };
-
   return (
     <div>
       <div className="page-header">
@@ -284,7 +307,7 @@ const Finance = () => {
             <select 
               className="form-select" 
               value={filterMode} 
-              onChange={e => setFilterMode(e.target.value as any)}
+              onChange={e => setFilterMode(e.target.value as 'all' | 'daily' | 'monthly')}
               style={{ width: 'auto', padding: '0.4rem 2rem 0.4rem 0.8rem', minWidth: '140px' }}
             >
               <option value="all">Semua Waktu</option>

@@ -1,12 +1,97 @@
 import * as XLSX from 'xlsx';
-import { formatCurrency } from './format';
+import { formatCurrency } from './format.ts';
+
+export interface ExportTransactionRow {
+  id?: string;
+  tipe?: string;
+  'metode pembayaran'?: string;
+  amount: number;
+  category: string;
+  description: string;
+  date: string;
+  'nama pelanggan'?: string;
+  'category menu'?: string;
+}
+
+export interface ExportProductRef {
+  id: string;
+  name: string;
+  price: number;
+  category: string;
+}
+
+const TOKEN_QTY_REGEX = /(?:^|,\s*)(.*?)\s*\((\d+)x\)/g;
+
+const cleanExportItemToken = (raw: string): string =>
+  raw
+    .replace(/\s*\(\+[^)]+\)/g, '')
+    .replace(/\s*\(\?[^)]+\)/g, '')
+    .replace(/\s*\(✦[^)]+\)/g, '')
+    .replace(/\s*\[Catatan:[^\]]+\]/g, '')
+    .replace(/\s*\[WA:\s*[^\]]+\]/gi, '')
+    .trim();
+
+/**
+ * Agregasi penjualan menu & pelanggan dalam satu lintasan O(N + M),
+ * menggantikan loop nested `new RegExp` O(N * M).
+ */
+export const aggregateMenuAndCustomerSales = (
+  salesTx: ExportTransactionRow[],
+  products: ExportProductRef[]
+) => {
+  const productByName = new Map<string, ExportProductRef>();
+  for (const p of products) {
+    const key = (p.name || '').trim().toLowerCase();
+    if (key && !productByName.has(key)) {
+      productByName.set(key, p);
+    }
+  }
+
+  const menuSales: Record<string, { qty: number; revenue: number; category: string }> = {};
+  const customers: Record<string, { orders: number; spent: number; favMenus: Record<string, number>; lastVisit: string }> = {};
+
+  for (const tx of salesTx) {
+    const desc = String(tx.description || '');
+    const custName = tx['nama pelanggan'] || '-';
+    if (custName !== '-') {
+      if (!customers[custName]) {
+        customers[custName] = { orders: 0, spent: 0, favMenus: {}, lastVisit: tx.date };
+      }
+      customers[custName].orders += 1;
+      customers[custName].spent += Number(tx.amount) || 0;
+      if (tx.date > customers[custName].lastVisit) customers[custName].lastVisit = tx.date;
+    }
+
+    TOKEN_QTY_REGEX.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = TOKEN_QTY_REGEX.exec(desc)) !== null) {
+      const cleaned = cleanExportItemToken(match[1]);
+      if (!cleaned) continue;
+      const product = productByName.get(cleaned.toLowerCase());
+      if (!product) continue;
+
+      const qty = parseInt(match[2], 10) || 1;
+      if (!menuSales[product.name]) {
+        menuSales[product.name] = { qty: 0, revenue: 0, category: product.category };
+      }
+      menuSales[product.name].qty += qty;
+      menuSales[product.name].revenue += qty * product.price;
+
+      if (custName !== '-' && customers[custName]) {
+        customers[custName].favMenus[product.name] = (customers[custName].favMenus[product.name] || 0) + 1;
+      }
+    }
+  }
+
+  return { menuSales, customers };
+};
 
 // ── Helpers ──
-const autoSizeCols = (data: any[], headers: string[]) => {
+const autoSizeCols = <T extends object>(data: T[], headers: string[]) => {
   return headers.map(key => {
     let maxLength = key.length;
     data.forEach(row => {
-      const val = row[key];
+      const val = (row as Record<string, unknown>)[key];
       if (val !== null && val !== undefined) {
         const strVal = String(val);
         if (strVal.length > maxLength) maxLength = strVal.length;
@@ -19,9 +104,9 @@ const autoSizeCols = (data: any[], headers: string[]) => {
 // ═══════════════════════════════════════════════════════════
 // Simple CSV export (UTF-8 BOM compatible with Excel Windows/macOS)
 // ═══════════════════════════════════════════════════════════
-export const exportToCSV = (filename: string, data: any[]) => {
+export const exportToCSV = <T extends object>(filename: string, data: T[]) => {
   if (data.length === 0) return;
-  const escapeCsvCell = (val: any) => {
+  const escapeCsvCell = (val: unknown) => {
     const str = val === null || val === undefined ? '' : String(val);
     return `"${str.replace(/"/g, '""')}"`;
   };
@@ -37,12 +122,12 @@ export const exportToCSV = (filename: string, data: any[]) => {
 // ═══════════════════════════════════════════════════════════
 // Simple export (for Inventory page)
 // ═══════════════════════════════════════════════════════════
-export const exportToExcel = (filename: string, data: any[]) => {
+export const exportToExcel = <T extends object>(filename: string, data: T[]) => {
   if (data.length === 0) return;
   const formattedData = data.map(row => {
-    const newRow: any = { ...row };
-    if (newRow.unitPrice) newRow.unitPrice = formatCurrency(newRow.unitPrice);
-    if (newRow.totalPrice) newRow.totalPrice = formatCurrency(newRow.totalPrice);
+    const newRow: Record<string, unknown> = { ...(row as Record<string, unknown>) };
+    if (typeof newRow.unitPrice === 'number' && newRow.unitPrice) newRow.unitPrice = formatCurrency(newRow.unitPrice);
+    if (typeof newRow.totalPrice === 'number' && newRow.totalPrice) newRow.totalPrice = formatCurrency(newRow.totalPrice);
     return newRow;
   });
   const worksheet = XLSX.utils.json_to_sheet(formattedData);
@@ -59,50 +144,18 @@ export const exportToExcel = (filename: string, data: any[]) => {
 // ═══════════════════════════════════════════════════════════
 export const exportToExcelAdvanced = (
   filename: string,
-  transactions: any[],
-  products: { id: string; name: string; price: number; category: string }[]
+  transactions: ExportTransactionRow[],
+  products: ExportProductRef[]
 ) => {
   if (transactions.length === 0) return;
 
   const workbook = XLSX.utils.book_new();
 
-  // ── Parse shared data ──
+  // ── Parse shared data dalam 1 pass O(N + M) ──
   const salesTx = transactions.filter(t => t.tipe === 'income');
-
-  // Menu sales parsing
-  const menuSales: Record<string, { qty: number; revenue: number; category: string }> = {};
-  for (const tx of salesTx) {
-    const desc = tx.description || '';
-    for (const product of products) {
-      const escaped = product.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`${escaped}(?:\\s*\\([^)]*\\))*\\s*\\((\\d+)x\\)`, 'g');
-      let match;
-      while ((match = regex.exec(desc)) !== null) {
-        const qty = parseInt(match[1]) || 1;
-        if (!menuSales[product.name]) menuSales[product.name] = { qty: 0, revenue: 0, category: product.category };
-        menuSales[product.name].qty += qty;
-        menuSales[product.name].revenue += qty * product.price;
-      }
-    }
-  }
+  const { menuSales, customers } = aggregateMenuAndCustomerSales(salesTx, products);
   const menuRanking = Object.entries(menuSales).sort((a, b) => b[1].qty - a[1].qty);
   const totalSold = menuRanking.reduce((s, [, v]) => s + v.qty, 0);
-
-  // Customer parsing
-  const customers: Record<string, { orders: number; spent: number; favMenus: Record<string, number>; lastVisit: string }> = {};
-  for (const tx of salesTx) {
-    const name = tx['nama pelanggan'] || '-';
-    if (name === '-') continue;
-    if (!customers[name]) customers[name] = { orders: 0, spent: 0, favMenus: {}, lastVisit: tx.date };
-    customers[name].orders += 1;
-    customers[name].spent += tx.amount;
-    if (tx.date > customers[name].lastVisit) customers[name].lastVisit = tx.date;
-    for (const p of products) {
-      if ((tx.description || '').includes(p.name)) {
-        customers[name].favMenus[p.name] = (customers[name].favMenus[p.name] || 0) + 1;
-      }
-    }
-  }
   const custRanking = Object.entries(customers).sort((a, b) => b[1].orders - a[1].orders);
 
   // ═══════════════════════════════════════════════════
