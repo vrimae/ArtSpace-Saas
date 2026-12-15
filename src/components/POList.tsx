@@ -10,11 +10,13 @@ import {
   openPendingWhatsAppTab,
   openWhatsAppWithMessage,
   closePendingWhatsAppTab,
+  shouldAutoOpenWhatsApp,
 } from '../utils/whatsapp';
 import { CheckCircle2, Clock, Search, MessageCircle, X, Pencil, Trash2 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { generateDynamicQRIS } from '../utils/qris';
 import { useToast } from './Toast';
+import WhatsAppAutoToggle from './WhatsAppAutoToggle';
 import type { Transaction } from '../types';
 
 const POList = () => {
@@ -24,7 +26,7 @@ const POList = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [waGatewayConfig, setWaGatewayConfig] = useState<WaGatewayConfig>({ token: '', url: '/api/fonnte/send', provider: 'fonnte', numberKey: '', customTemplate: '', shopName: 'Vrimae' });
   const [qrisString, setQrisString] = useState('');
-  const [settleModal, setSettleModal] = useState<{ isOpen: boolean; tx: Transaction | null; sisa: number; paymentMethod: string }>({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai' });
+  const [settleModal, setSettleModal] = useState<{ isOpen: boolean; tx: Transaction | null; sisa: number; paymentMethod: string; sendWa: boolean }>({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai', sendWa: false });
   const [editModal, setEditModal] = useState<{ isOpen: boolean; tx: Transaction | null }>({ isOpen: false, tx: null });
   const [editData, setEditData] = useState({
     customerName: '',
@@ -102,17 +104,14 @@ const POList = () => {
     const sisa = totalVal - dpVal;
     
     if (sisa > 0) {
-      setSettleModal({ isOpen: true, tx, sisa, paymentMethod: 'Tunai' });
+      setSettleModal({ isOpen: true, tx, sisa, paymentMethod: 'Tunai', sendWa: false });
     } else {
       if (confirm(`Tandai pesanan PO dari ${tx.customerName || 'Pelanggan'} selesai?`)) {
-        const waTab = openPendingWhatsAppTab(tx.customerPhone || '');
         try {
           await updateTransaction(tx.id, { poStatus: 'selesai' }, 'Admin', 'Menandai PO selesai');
-          showToast('success', 'Berhasil', 'Pesanan PO ditandai selesai.');
-          sendWhatsAppSettle(tx, 0, '', waTab);
+          showToast('success', 'Berhasil', 'Pesanan PO ditandai selesai. Klik ikon WA pada daftar bila ingin mengirim notif.');
           fetchPOs();
         } catch {
-          closePendingWhatsAppTab(waTab);
           showToast('error', 'Gagal', 'Tidak dapat mengupdate status PO.');
         }
       }
@@ -202,9 +201,10 @@ const POList = () => {
   };
 
   const confirmSettle = async () => {
-    const { tx, sisa, paymentMethod } = settleModal;
+    const { tx, sisa, paymentMethod, sendWa } = settleModal;
     if (!tx) return;
-    const waTab = openPendingWhatsAppTab(tx.customerPhone || '');
+    const shouldOpenWa = shouldAutoOpenWhatsApp(tx.customerPhone || '', sendWa);
+    const waTab = shouldOpenWa ? openPendingWhatsAppTab(tx.customerPhone || '') : null;
     try {
       await updateTransaction(tx.id, { poStatus: 'selesai' }, 'Admin', 'Menandai PO selesai');
       
@@ -218,8 +218,12 @@ const POList = () => {
       }, 'Admin', 'Mencatat pelunasan PO');
 
       showToast('success', 'Berhasil', 'Pesanan PO dilunasi dan ditandai selesai.');
-      sendWhatsAppSettle(tx, sisa, paymentMethod, waTab);
-      setSettleModal({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai' });
+      if (shouldOpenWa) {
+        sendWhatsAppSettle(tx, sisa, paymentMethod, waTab);
+      } else {
+        closePendingWhatsAppTab(waTab);
+      }
+      setSettleModal({ isOpen: false, tx: null, sisa: 0, paymentMethod: 'Tunai', sendWa: false });
       fetchPOs();
     } catch {
       closePendingWhatsAppTab(waTab);
@@ -528,6 +532,14 @@ const POList = () => {
                 </div>
               )}
               
+              {settleModal.tx.customerPhone && formatWhatsAppPhone(settleModal.tx.customerPhone) && (
+                <WhatsAppAutoToggle
+                  value={settleModal.sendWa}
+                  onChange={(sendWa) => setSettleModal({ ...settleModal, sendWa })}
+                  label="Kirim pesan WhatsApp setelah lunas?"
+                />
+              )}
+
               <button className="btn btn-primary w-full" onClick={confirmSettle}>
                 Tandai Lunas & Selesai
               </button>

@@ -5,6 +5,7 @@ import { safeFormatDate } from '../utils/format';
 import { ShoppingCart, Check, Trash2, Plus, Minus, Settings, Image as ImageIcon, Pencil, Tag, Search, X, ChevronUp, ChevronDown, Printer, CheckCircle, Lock, MessageCircle, Phone, Package } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Receipt from './Receipt';
+import WhatsAppAutoToggle from './WhatsAppAutoToggle';
 import type { Product, ProductCategory, ExtraItem } from '../types';
 import { getProducts, addProduct, deleteProduct, addTransaction, updateProduct, getCategories, deductInventory, getInventory, getAddOns, saveAddOns, checkIsActiveSubscription, getUser } from '../utils/storage';
 import { generateDynamicQRIS } from '../utils/qris';
@@ -25,6 +26,7 @@ import {
   openPendingWhatsAppTab,
   openWhatsAppWithMessage,
   closePendingWhatsAppTab,
+  shouldAutoOpenWhatsApp,
 } from '../utils/whatsapp';
 import { AuthContext } from '../App';
 import { supabase } from '../lib/supabase';
@@ -65,6 +67,7 @@ const POS = () => {
   }, [searchQuery]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [sendWhatsAppAuto, setSendWhatsAppAuto] = useState(false);
   const [orderType, setOrderType] = useState<'langsung' | 'po'>('langsung');
   const [poPickupDate, setPoPickupDate] = useState('');
   const [poDpAmount, setPoDpAmount] = useState('');
@@ -563,6 +566,7 @@ const POS = () => {
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
+    setSendWhatsAppAuto(false);
     setOrderType('langsung');
     setPoPickupDate('');
     setPoDpAmount('');
@@ -583,8 +587,9 @@ const POS = () => {
     }
     submittingRef.current = true;
     setIsSubmitting(true);
-    // Open WhatsApp target tab synchronously inside click gesture so async awaits won't get popup-blocked
-    const preOpenedWaTab = openPendingWhatsAppTab(customerPhone);
+    const shouldOpenWa = shouldAutoOpenWhatsApp(customerPhone, sendWhatsAppAuto);
+    // Open WhatsApp target tab synchronously inside click gesture only when explicitly opted in
+    const preOpenedWaTab = shouldOpenWa ? openPendingWhatsAppTab(customerPhone) : null;
     try {
       const totalAmount = calculateTotal();
       const parsedDp = orderType === 'po' && poDpAmount ? Number(poDpAmount.replace(/\D/g, '')) : totalAmount;
@@ -647,7 +652,8 @@ const POS = () => {
         poStatus: orderType === 'po' ? 'pending' : undefined,
         poPickupDate: orderType === 'po' ? poPickupDate : undefined,
         poTotalAmount: orderType === 'po' ? totalAmount : undefined,
-        poDpAmount: orderType === 'po' ? finalDpAmount : undefined
+        poDpAmount: orderType === 'po' ? finalDpAmount : undefined,
+        autoWaOpened: shouldOpenWa
       };
 
       // Deduct stock after sale commits; isolate errors so a committed sale never stays in cart for duplicate retry
@@ -665,7 +671,7 @@ const POS = () => {
       setShowSuccessModal(true);
       showToast('success', 'Penjualan Berhasil!', `Total: ${formatCurrency(totalAmount)}`);
 
-      if (formatWhatsAppPhone(finishedTx.customerPhone)) {
+      if (shouldOpenWa && formatWhatsAppPhone(finishedTx.customerPhone)) {
         sendWhatsAppToMember(finishedTx, preOpenedWaTab);
       } else {
         closePendingWhatsAppTab(preOpenedWaTab);
@@ -1437,7 +1443,9 @@ const POS = () => {
                     </div>
                   )}
                   <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
-                    ✨ <em>Setelah verifikasi pembayaran, WhatsApp otomatis terbuka dengan teks struk siap kirim!</em>
+                    {formatWhatsAppPhone(customerPhone)
+                      ? 'Pilih di bawah apakah ingin langsung membuka WhatsApp setelah pembayaran selesai.'
+                      : 'Masukkan nomor WA valid bila ingin menyimpan riwayat member atau mengirim struk via WhatsApp.'}
                   </div>
                 </div>
                 
@@ -1483,6 +1491,12 @@ const POS = () => {
               <span className="font-semibold text-secondary">Total</span>
               <span className="font-extrabold text-xl text-primary">{formatCurrency(calculateTotal())}</span>
             </div>
+            {formatWhatsAppPhone(customerPhone) && (
+              <WhatsAppAutoToggle
+                value={sendWhatsAppAuto}
+                onChange={setSendWhatsAppAuto}
+              />
+            )}
             <button 
               className="btn btn-primary w-full" 
               style={{ padding: '0.85rem', fontSize: '0.95rem', opacity: (cart.length === 0 || isSubmitting || !isActiveSubscription) ? 0.5 : 1 }} 
@@ -2159,7 +2173,9 @@ const POS = () => {
                 <div>
                   <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-text)' }}>Member: {lastTransaction.customerName || 'Pelanggan'} ({lastTransaction.customerPhone}) {lastTransaction.purchaseCount ? `• Pembelian ke-${lastTransaction.purchaseCount} 🎉` : ''}</div>
                   <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                    WhatsApp otomatis terbuka dengan teks struk — tinggal klik Kirim!
+                    {lastTransaction.autoWaOpened
+                      ? 'WhatsApp otomatis terbuka dengan teks struk — tinggal klik Kirim!'
+                      : 'Nomor member tersimpan tanpa membuka WhatsApp otomatis.'}
                   </div>
                 </div>
               </div>
@@ -2172,7 +2188,7 @@ const POS = () => {
                   onClick={() => sendWhatsAppToMember(lastTransaction)}
                   style={{ padding: '0.85rem', width: '100%', background: 'linear-gradient(135deg, #22C55E 0%, #16A34A 100%)', color: '#fff', border: 'none', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', boxShadow: '0 4px 12px rgba(34, 197, 94, 0.3)', cursor: 'pointer', borderRadius: 'var(--radius-md)' }}
                 >
-                  <MessageCircle size={18} /> Buka Ulang WhatsApp
+                  <MessageCircle size={18} /> {lastTransaction.autoWaOpened ? 'Buka Ulang WhatsApp' : 'Kirim Pesan WhatsApp'}
                 </button>
               )}
               <div style={{ display: 'flex', gap: '0.5rem', width: '100%' }}>
@@ -2402,6 +2418,15 @@ const POS = () => {
               }}>
                 Arahkan kamera ke QR di atas. Nominal <strong style={{ color: 'var(--color-primary)' }}>{formatCurrency(qrisChargeAmount || calculateTotal())}</strong> akan terisi otomatis.
               </p>
+
+              {/* WhatsApp Send Option inside QRIS verification modal */}
+              {formatWhatsAppPhone(customerPhone) && (
+                <WhatsAppAutoToggle
+                  value={sendWhatsAppAuto}
+                  onChange={setSendWhatsAppAuto}
+                  label="Kirim pesan WhatsApp setelah konfirmasi?"
+                />
+              )}
 
               {/* Confirm Button */}
               <button 

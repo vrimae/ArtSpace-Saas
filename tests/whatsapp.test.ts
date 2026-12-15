@@ -7,6 +7,7 @@ import {
   buildWhatsAppUrl,
   openWhatsAppWithMessage,
   closePendingWhatsAppTab,
+  shouldAutoOpenWhatsApp,
 } from '../src/utils/whatsapp.ts';
 
 test('formatWhatsAppPhone & extractCorePhone normalize Indonesian numbers cleanly', () => {
@@ -63,4 +64,11 @@ test('openWhatsAppWithMessage redirects pre-opened tab directly or closes invali
 
   closePendingWhatsAppTab(mockTab);
   assert.equal(mockTab.closed, true);
+});
+
+test('shouldAutoOpenWhatsApp requires explicit opt-in and valid Indonesian phone', () => {
+  assert.equal(shouldAutoOpenWhatsApp('081234567890', false), false);
+  assert.equal(shouldAutoOpenWhatsApp('081234567890', true), true);
+  assert.equal(shouldAutoOpenWhatsApp('12345', true), false);
+  assert.equal(shouldAutoOpenWhatsApp('', true), false);
 });

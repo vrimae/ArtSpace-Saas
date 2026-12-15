@@ -117,3 +117,12 @@ export function closePendingWhatsAppTab(tab?: Window | null): void {
     // Ignore close errors
   }
 }
+
+/**
+ * Determines whether WhatsApp should auto-open after checkout/settlement:
+ * only when user explicitly opts in and the phone number is valid.
+ */
+export function shouldAutoOpenWhatsApp(rawPhone: string, autoOpenEnabled: boolean): boolean {
+  if (!autoOpenEnabled) return false;
+  return Boolean(formatWhatsAppPhone(rawPhone));
+}
